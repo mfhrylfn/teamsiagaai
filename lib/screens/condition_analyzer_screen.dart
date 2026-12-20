@@ -1,19 +1,20 @@
+import 'dart:typed_data';
+
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
-import '../models/first_aid_data.dart';
+
+import '../services/gemini_api_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/gemini_settings_sheet.dart';
 import '../widgets/live_camera_view.dart';
 import '../widgets/organic_waves.dart';
 import 'triage_result_screen.dart';
 
-/// Layar Analisis Luka / Kondisi dengan 2 mode:
-/// - Tab 0: Kamera Langsung (nyalakan kamera & ambil foto)
-/// - Tab 1: Input Teks (ketik keluhan / gejala untuk dianalisis)
+/// Layar Analisis Luka / Kondisi dengan 2 mode real-time Gemini AI:
+/// - Tab 0: Kamera Langsung
+/// - Tab 1: Ketik Keluhan
 class ConditionAnalyzerScreen extends StatefulWidget {
-  const ConditionAnalyzerScreen({
-    super.key,
-    this.initialTab = 0,
-  });
+  const ConditionAnalyzerScreen({super.key, this.initialTab = 0});
 
   final int initialTab;
 
@@ -30,14 +31,15 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
   bool _isFrontCamera = false;
   bool _flashOn = false;
   bool _isCapturing = false;
+  bool _isAnalyzingText = false;
   String? _capturedPath;
 
   static const List<String> _quickPrompts = [
-    'Tangan terkena air panas melepuh',
-    'Jari teriris pisau berdarah',
-    'Tersedak makanan sulit bicara',
+    'Tangan kena air panas dan kulit melepuh',
+    'Jari teriris pisau dan berdarah',
+    'Tersedak makanan susah bicara',
     'Pingsan tapi masih bernapas',
-    'Nyeri dada & sesak napas',
+    'Dada terasa nyeri dan sesak napas',
   ];
 
   @override
@@ -52,37 +54,81 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
     super.dispose();
   }
 
-  Future<void> _captureAndAnalyze() async {
-    if (_isCapturing) return;
-    setState(() => _isCapturing = true);
-    final file = await _cameraKey.currentState?.takePicture();
-    if (!mounted) return;
-    setState(() {
-      _isCapturing = false;
-      _capturedPath = file?.path;
-    });
-
-    final text = _symptomController.text.trim();
-    final scenario = text.isNotEmpty
-        ? FirstAidRepository.analyzeConditionText(
-            text,
-            capturedImagePath: _capturedPath,
-          )
-        : FirstAidRepository.defaultBurnScenario.copyWith(
-            capturedImagePath: _capturedPath,
-            summary: _capturedPath != null
-                ? 'Foto berhasil diambil dari kamera. ${FirstAidRepository.defaultBurnScenario.summary}'
-                : FirstAidRepository.defaultBurnScenario.summary,
-          );
-
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => TriageResultScreen(scenario: scenario),
+  void _showApiError(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: AppColors.emergencyRed,
+        content: Text(message),
+        action: SnackBarAction(
+          label: 'Atur Key',
+          textColor: Colors.white,
+          onPressed: () => showGeminiSettingsSheet(context),
+        ),
       ),
     );
   }
 
-  void _analyzeText() {
+  Future<void> _captureAndAnalyze() async {
+    if (_isCapturing || _isAnalyzingText) return;
+    if (!GeminiApiService.instance.isConfigured) {
+      _showApiError('Atur Gemini API Key dulu untuk analisis foto langsung.');
+      return;
+    }
+
+    setState(() => _isCapturing = true);
+    final file = await _cameraKey.currentState?.takePicture();
+    if (!mounted) return;
+    _capturedPath = file?.path;
+
+    Uint8List? imageBytes;
+    if (file != null) {
+      try {
+        imageBytes = await file.readAsBytes();
+      } catch (_) {}
+    }
+
+    final text = _symptomController.text.trim();
+    if ((imageBytes == null || imageBytes.isEmpty) && text.isEmpty) {
+      setState(() => _isCapturing = false);
+      _showApiError(
+        'Kamera belum berhasil mengambil foto. Coba ulangi atau ketik keluhan di kolom catatan.',
+      );
+      return;
+    }
+
+    try {
+      final mimeType = imageBytes != null
+          ? GeminiApiService.detectImageMimeType(
+              imageBytes,
+              fallback: file?.mimeType,
+            )
+          : 'image/jpeg';
+      final scenario = await GeminiApiService.instance.analyzeCondition(
+        text: text,
+        imageBytes: imageBytes,
+        mimeType: mimeType,
+        capturedImagePath: _capturedPath,
+      );
+      if (!mounted) return;
+      setState(() => _isCapturing = false);
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => TriageResultScreen(scenario: scenario),
+        ),
+      );
+    } on GeminiApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _isCapturing = false);
+      _showApiError(e.displayMessage);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isCapturing = false);
+      _showApiError('Gagal menghubungi Gemini AI: $e');
+    }
+  }
+
+  Future<void> _analyzeText() async {
+    if (_isAnalyzingText || _isCapturing) return;
     final text = _symptomController.text.trim();
     if (text.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -94,15 +140,35 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
       return;
     }
 
-    final scenario = FirstAidRepository.analyzeConditionText(
-      text,
-      capturedImagePath: _capturedPath,
-    );
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => TriageResultScreen(scenario: scenario),
-      ),
-    );
+    if (!GeminiApiService.instance.isConfigured) {
+      _showApiError(
+        'Atur Gemini API Key dulu agar AI bisa menganalisis keluhan.',
+      );
+      return;
+    }
+
+    setState(() => _isAnalyzingText = true);
+    try {
+      final scenario = await GeminiApiService.instance.analyzeCondition(
+        text: text,
+        capturedImagePath: _capturedPath,
+      );
+      if (!mounted) return;
+      setState(() => _isAnalyzingText = false);
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => TriageResultScreen(scenario: scenario),
+        ),
+      );
+    } on GeminiApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _isAnalyzingText = false);
+      _showApiError(e.displayMessage);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isAnalyzingText = false);
+      _showApiError('Gagal menghubungi Gemini AI: $e');
+    }
   }
 
   @override
@@ -119,16 +185,13 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
             clipper: const HeaderWaveClipper(waveDepth: 26),
             child: Container(
               width: double.infinity,
-              color: AppColors.primaryBlue,
+              decoration: const BoxDecoration(
+                gradient: AppColors.headerGradient,
+              ),
               child: CustomPaint(
                 painter: const OrganicHeaderDecorationPainter(),
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    16,
-                    topPadding + 10,
-                    20,
-                    38,
-                  ),
+                  padding: EdgeInsets.fromLTRB(16, topPadding + 10, 20, 38),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -151,18 +214,18 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
                               ),
                               child: const Icon(
                                 Icons.arrow_back_ios_new_rounded,
-                                color: AppColors.primaryBlue,
+                                color: AppColors.deepBlue,
                                 size: 18,
                               ),
                             ),
                           ),
                           const SizedBox(width: 12),
-                          const Expanded(
+                          Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
-                                  'Analisis Luka / Kondisi',
+                                const Text(
+                                  'Cek Luka / Kondisi',
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontSize: 19.5,
@@ -171,21 +234,41 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
                                   ),
                                 ),
                                 Text(
-                                  'Gunakan kamera langsung atau ketik gejala',
+                                  GeminiApiService.instance.isConfigured
+                                      ? 'Gemini AI Aktif • Foto & Teks'
+                                      : 'Butuh API Key • Foto & Teks',
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
+                                  style: const TextStyle(
                                     fontSize: 12.2,
                                     fontWeight: FontWeight.w500,
-                                    color: Color(0xFFE0F2FE),
+                                    color: AppColors.iceBlue,
                                   ),
                                 ),
                               ],
                             ),
                           ),
+                          InkWell(
+                            onTap: () =>
+                                showGeminiSettingsSheet(context).then((_) {
+                                  if (mounted) setState(() {});
+                                }),
+                            borderRadius: BorderRadius.circular(12),
+                            child: Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.18),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: const Icon(
+                                Icons.auto_awesome_rounded,
+                                color: AppColors.pureWhite,
+                                size: 18,
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                       const SizedBox(height: 16),
-                      // Toggle Mode: Kamera | Input Teks
                       Container(
                         padding: const EdgeInsets.all(4),
                         decoration: BoxDecoration(
@@ -206,7 +289,7 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
                             Expanded(
                               child: _ModeTabButton(
                                 icon: Icons.edit_note_rounded,
-                                label: 'Input Teks',
+                                label: 'Ketik Keluhan',
                                 active: _activeTab == 1,
                                 onTap: () => setState(() => _activeTab = 1),
                               ),
@@ -221,7 +304,6 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
             ),
           ),
 
-          // Konten Mode Aktif
           Expanded(
             child: _activeTab == 0
                 ? _buildCameraMode(bottomPadding)
@@ -249,9 +331,8 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
                         ? CameraLensDirection.front
                         : CameraLensDirection.back,
                     flashOn: _flashOn,
-                    fallbackLabel: 'Menyalakan kamera foto luka...',
+                    fallbackLabel: 'Menyalakan kamera...',
                   ),
-                  // Bingkai bidik halus
                   Center(
                     child: IgnorePointer(
                       child: SizedBox(
@@ -268,7 +349,6 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
                       ),
                     ),
                   ),
-                  // Kontrol flash & flip di pojok kanan atas
                   Positioned(
                     top: 12,
                     right: 12,
@@ -291,7 +371,6 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
                       ],
                     ),
                   ),
-                  // Label panduan
                   Positioned(
                     left: 16,
                     right: 16,
@@ -302,11 +381,11 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
                         vertical: 8,
                       ),
                       decoration: BoxDecoration(
-                        color: AppColors.primaryBlue.withValues(alpha: 0.88),
+                        color: AppColors.deepBlue.withValues(alpha: 0.85),
                         borderRadius: BorderRadius.circular(999),
                       ),
                       child: const Text(
-                        'Arahkan kamera ke luka atau area gejala',
+                        'Arahkan kamera ke bagian yang luka atau sakit',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 12.5,
@@ -321,7 +400,6 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
             ),
           ),
         ),
-        // Panel Bawah: catatan opsional + tombol ambil foto
         Container(
           padding: EdgeInsets.fromLTRB(
             18,
@@ -333,7 +411,7 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
             color: AppColors.pureWhite,
             boxShadow: [
               BoxShadow(
-                color: AppColors.primaryBlue.withValues(alpha: 0.08),
+                color: AppColors.cyanBlue.withValues(alpha: 0.08),
                 blurRadius: 16,
                 offset: const Offset(0, -4),
               ),
@@ -350,27 +428,27 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
                   color: AppColors.primaryText,
                 ),
                 decoration: InputDecoration(
-                  hintText: 'Catatan tambahan opsional (mis: kena air panas)',
+                  hintText: 'Tambahan cerita opsional (mis: kena air panas)',
                   hintStyle: const TextStyle(
                     fontSize: 13.5,
                     color: AppColors.tertiaryText,
                   ),
                   prefixIcon: const Icon(
                     Icons.notes_rounded,
-                    color: AppColors.primaryBlue,
+                    color: AppColors.cyanBlue,
                   ),
                   filled: true,
                   fillColor: AppColors.skyMist,
                   border: OutlineInputBorder(
                     borderRadius: AppSpacing.asymA,
                     borderSide: BorderSide(
-                      color: AppColors.primaryBlue.withValues(alpha: 0.25),
+                      color: AppColors.cyanBlue.withValues(alpha: 0.25),
                     ),
                   ),
                   enabledBorder: OutlineInputBorder(
                     borderRadius: AppSpacing.asymA,
                     borderSide: BorderSide(
-                      color: AppColors.primaryBlue.withValues(alpha: 0.25),
+                      color: AppColors.cyanBlue.withValues(alpha: 0.25),
                     ),
                   ),
                   contentPadding: const EdgeInsets.symmetric(
@@ -386,7 +464,7 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
                 child: ElevatedButton.icon(
                   onPressed: _isCapturing ? null : _captureAndAnalyze,
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primaryBlue,
+                    backgroundColor: AppColors.deepBlue,
                     foregroundColor: AppColors.pureWhite,
                     elevation: 0,
                     shape: const RoundedRectangleBorder(
@@ -405,8 +483,8 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
                       : const Icon(Icons.camera_rounded, size: 22),
                   label: Text(
                     _isCapturing
-                        ? 'Memproses Foto...'
-                        : 'Ambil Foto & Analisis',
+                        ? 'Menganalisis Foto...'
+                        : 'Ambil Foto & Cek AI',
                     style: const TextStyle(
                       fontSize: 15.5,
                       fontWeight: FontWeight.w800,
@@ -440,7 +518,7 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
               borderRadius: AppSpacing.asymPanel,
               boxShadow: AppShadows.softCard,
               border: Border.all(
-                color: AppColors.primaryBlue.withValues(alpha: 0.22),
+                color: AppColors.cyanBlue.withValues(alpha: 0.24),
                 width: 1.4,
               ),
             ),
@@ -457,7 +535,7 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
                 ),
                 const SizedBox(height: 4),
                 const Text(
-                  'Tulis gejala, penyebab luka, dan kondisi kesadaran korban untuk mendapatkan langkah pertolongan pertama.',
+                  'Tulis apa yang terjadi dan kondisi korban sekarang supaya Aku Bantu bisa langsung kasih langkah pertolongan pertama.',
                   style: TextStyle(
                     fontSize: 13.5,
                     color: AppColors.secondaryText,
@@ -475,8 +553,7 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
                     height: 1.45,
                   ),
                   decoration: InputDecoration(
-                    hintText:
-                        'Contoh: Tangan kanan tersiram air panas 10 menit lalu, muncul kemerahan dan lepuhan kecil...',
+                    hintText: 'Contoh: Tangan kanan tersiram air panas 10 menit lalu, kulit merah dan mulai melepuh...',
                     hintStyle: const TextStyle(
                       fontSize: 14,
                       color: AppColors.tertiaryText,
@@ -487,20 +564,20 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
                     border: OutlineInputBorder(
                       borderRadius: AppSpacing.asymA,
                       borderSide: const BorderSide(
-                        color: AppColors.primaryBlue,
+                        color: AppColors.cyanBlue,
                         width: 1.2,
                       ),
                     ),
                     enabledBorder: OutlineInputBorder(
                       borderRadius: AppSpacing.asymA,
                       borderSide: BorderSide(
-                        color: AppColors.primaryBlue.withValues(alpha: 0.28),
+                        color: AppColors.cyanBlue.withValues(alpha: 0.28),
                       ),
                     ),
                     focusedBorder: const OutlineInputBorder(
                       borderRadius: AppSpacing.asymA,
                       borderSide: BorderSide(
-                        color: AppColors.primaryBlue,
+                        color: AppColors.cyanBlue,
                         width: 1.8,
                       ),
                     ),
@@ -512,7 +589,7 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w800,
-                    color: AppColors.primaryBlue,
+                    color: AppColors.deepBlue,
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -526,12 +603,12 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
                         style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w700,
-                          color: AppColors.primaryBlue,
+                          color: AppColors.deepBlue,
                         ),
                       ),
                       backgroundColor: AppColors.skyMist,
                       side: BorderSide(
-                        color: AppColors.primaryBlue.withValues(alpha: 0.30),
+                        color: AppColors.cyanBlue.withValues(alpha: 0.30),
                       ),
                       onPressed: () {
                         setState(() {
@@ -546,19 +623,30 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
                   width: double.infinity,
                   height: AppSpacing.minTouchTarget,
                   child: ElevatedButton.icon(
-                    onPressed: _analyzeText,
+                    onPressed: _isAnalyzingText ? null : _analyzeText,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primaryBlue,
+                      backgroundColor: AppColors.deepBlue,
                       foregroundColor: AppColors.pureWhite,
                       elevation: 0,
                       shape: const RoundedRectangleBorder(
                         borderRadius: AppSpacing.asymA,
                       ),
                     ),
-                    icon: const Icon(Icons.analytics_rounded, size: 22),
-                    label: const Text(
-                      'Analisis Kondisi Sekarang',
-                      style: TextStyle(
+                    icon: _isAnalyzingText
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(
+                              color: AppColors.pureWhite,
+                              strokeWidth: 2.5,
+                            ),
+                          )
+                        : const Icon(Icons.analytics_rounded, size: 22),
+                    label: Text(
+                      _isAnalyzingText
+                          ? 'Menganalisis Gemini AI...'
+                          : 'Analisis Kondisi Sekarang',
+                      style: const TextStyle(
                         fontSize: 15.5,
                         fontWeight: FontWeight.w800,
                       ),
@@ -627,7 +715,7 @@ class _ModeTabButton extends StatelessWidget {
             Icon(
               icon,
               size: 18,
-              color: active ? AppColors.primaryBlue : AppColors.pureWhite,
+              color: active ? AppColors.deepBlue : AppColors.pureWhite,
             ),
             const SizedBox(width: 6),
             Flexible(
@@ -637,7 +725,7 @@ class _ModeTabButton extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 13.5,
                   fontWeight: FontWeight.w800,
-                  color: active ? AppColors.primaryBlue : AppColors.pureWhite,
+                  color: active ? AppColors.deepBlue : AppColors.pureWhite,
                 ),
               ),
             ),
@@ -662,9 +750,7 @@ class _MiniCameraIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: active
-          ? AppColors.primaryBlue
-          : Colors.black.withValues(alpha: 0.45),
+      color: active ? AppColors.cyanBlue : Colors.black.withValues(alpha: 0.45),
       shape: const CircleBorder(),
       child: InkWell(
         onTap: onTap,

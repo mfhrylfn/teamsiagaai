@@ -1,18 +1,22 @@
 import 'package:flutter/material.dart';
 
-/// Sistem desain "Calm Clinical Urgency" untuk aplikasi **aku bantu**.
-/// Seluruh token warna, ukuran sudut, dan target sentuh mengacu pada `desain.md`.
+/// Sistem desain "Calm Clinical Urgency" untuk aplikasi **Aku Bantu**.
 class AppColors {
   AppColors._();
 
-  // Brand & Primary
-  static const Color primaryBlue = Color(0xFF0284C7); // Vibrant Medical Blue
-  static const Color primaryBlueDark = Color(0xFF0369A1);
-  static const Color primaryBlueBright = Color(0xFF0EA5E9);
-  static const Color primaryTeal = Color(0xFF0D9488); // Deep Medical Teal
+  // Brand & Primary Palette (#086A9F, #1599CE, #78C7E8, #D9EEF6)
+  static const Color deepBlue = Color(0xFF086A9F);
+  static const Color cyanBlue = Color(0xFF1599CE);
+  static const Color softBlue = Color(0xFF78C7E8);
+  static const Color iceBlue = Color(0xFFD9EEF6);
+
+  static const Color primaryBlue = cyanBlue;
+  static const Color primaryBlueDark = deepBlue;
+  static const Color primaryBlueBright = softBlue;
+  static const Color primaryTeal = Color(0xFF0B8793);
 
   // Surfaces & Background
-  static const Color skyMist = Color(0xFFF0F7FF); // Soft Sky Mist
+  static const Color skyMist = Color(0xFFF2F9FC);
   static const Color pureWhite = Color(0xFFFFFFFF);
   static const Color softDivider = Color(0xFFE2E8F0);
   static const Color lightSlateBg = Color(0xFFF8FAFC);
@@ -41,16 +45,16 @@ class AppColors {
   static const Color safeBorder = Color(0xFFBBF7D0);
 
   // Feature Tints
-  static const Color featureBlueTint = Color(0xFFE0F2FE); // Foto Luka / Gejala
+  static const Color featureBlueTint = iceBlue; // Foto Luka / Gejala
 
   // Gradients
   static const LinearGradient headerGradient = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
     colors: [
-      Color(0xFF0284C7),
-      Color(0xFF0375B8),
-      Color(0xFF0D9488),
+      deepBlue,
+      cyanBlue,
+      Color(0xFF1AA7D9),
     ],
   );
 
@@ -58,9 +62,9 @@ class AppColors {
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
     colors: [
-      Color(0xFF0EA5E9),
-      Color(0xFF0284C7),
-      Color(0xFF0D9488),
+      softBlue,
+      cyanBlue,
+      deepBlue,
     ],
   );
 

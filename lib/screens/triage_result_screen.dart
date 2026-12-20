@@ -3,12 +3,13 @@ import 'package:flutter/services.dart';
 import '../models/first_aid_data.dart';
 import '../services/notification_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/captured_image_preview.dart';
 import '../widgets/organic_waves.dart';
 
 class TriageResultScreen extends StatefulWidget {
   const TriageResultScreen({
     super.key,
-    this.scenario = FirstAidRepository.defaultBurnScenario,
+    required this.scenario,
   });
 
   final FirstAidScenario scenario;
@@ -116,7 +117,7 @@ class _TriageResultScreenState extends State<TriageResultScreen> {
                                             CrossAxisAlignment.start,
                                         children: [
                                           const Text(
-                                            'Hasil Pertolongan Pertama',
+                                            'Panduan Pertolongan Pertama',
                                             style: TextStyle(
                                               fontSize: 20,
                                               fontWeight: FontWeight.w800,
@@ -126,7 +127,7 @@ class _TriageResultScreenState extends State<TriageResultScreen> {
                                           ),
                                           const SizedBox(height: 2),
                                           Text(
-                                            'Analisis AI • ${scenario.category}',
+                                            '${scenario.isAiGenerated ? "Hasil Analisis Aku Bantu AI" : "Panduan Darurat"} • ${scenario.category}',
                                             style: TextStyle(
                                               fontSize: 13,
                                               fontWeight: FontWeight.w500,
@@ -218,6 +219,12 @@ class _TriageResultScreenState extends State<TriageResultScreen> {
                                     height: 1.48,
                                   ),
                                 ),
+                                if (scenario.capturedImagePath != null) ...[
+                                  const SizedBox(height: 12),
+                                  CapturedImagePreview(
+                                    imagePath: scenario.capturedImagePath!,
+                                  ),
+                                ],
                               ],
                             ),
                           ),
@@ -408,7 +415,7 @@ class _TriageResultScreenState extends State<TriageResultScreen> {
                       horizontal: AppSpacing.screenPadding,
                     ),
                     child: Text(
-                      'Informasi ini bersifat panduan pertolongan pertama awal dan bukan pengganti tenaga medis profesional.',
+                      'Aku bantu, tapi aku bukan pengganti tenaga medis profesional.',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 12,
@@ -562,7 +569,7 @@ class _TriageBanner extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Text(
-                    'STATUS TRIASE OTOMATIS',
+                    'TINGKAT URGENSI',
                     style: TextStyle(
                       fontSize: 10.5,
                       fontWeight: FontWeight.w800,

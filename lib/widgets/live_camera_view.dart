@@ -1,5 +1,6 @@
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+
 import '../theme/app_theme.dart';
 
 /// Widget kamera langsung menggunakan plugin `camera`.
@@ -8,6 +9,7 @@ class LiveCameraView extends StatefulWidget {
   const LiveCameraView({
     super.key,
     this.lensDirection = CameraLensDirection.back,
+    this.resolutionPreset = ResolutionPreset.medium,
     this.flashOn = false,
     this.enableAudio = false,
     this.fallbackLabel = 'Mengaktifkan kamera...',
@@ -15,6 +17,7 @@ class LiveCameraView extends StatefulWidget {
   });
 
   final CameraLensDirection lensDirection;
+  final ResolutionPreset resolutionPreset;
   final bool flashOn;
   final bool enableAudio;
   final String fallbackLabel;
@@ -43,7 +46,8 @@ class LiveCameraViewState extends State<LiveCameraView>
   @override
   void didUpdateWidget(covariant LiveCameraView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.lensDirection != widget.lensDirection) {
+    if (oldWidget.lensDirection != widget.lensDirection ||
+        oldWidget.resolutionPreset != widget.resolutionPreset) {
       _initCamera();
     } else if (oldWidget.flashOn != widget.flashOn) {
       _applyFlash(widget.flashOn);
@@ -121,7 +125,7 @@ class LiveCameraViewState extends State<LiveCameraView>
 
       final nextController = CameraController(
         selected,
-        ResolutionPreset.medium,
+        widget.resolutionPreset,
         enableAudio: widget.enableAudio,
       );
 
@@ -184,11 +188,7 @@ class LiveCameraViewState extends State<LiveCameraView>
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [
-            Color(0xFF0369A1),
-            Color(0xFF075985),
-            Color(0xFF0C4A6E),
-          ],
+          colors: [Color(0xFF0369A1), Color(0xFF075985), Color(0xFF0C4A6E)],
         ),
       ),
       child: Center(
@@ -251,7 +251,10 @@ class LiveCameraViewState extends State<LiveCameraView>
                   icon: const Icon(Icons.refresh_rounded, size: 17),
                   label: const Text(
                     'Aktifkan Ulang',
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
                 ),
               ],

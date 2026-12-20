@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import '../services/emergency_dialer.dart';
 import '../services/notification_service.dart';
 import '../theme/app_theme.dart';
 
@@ -256,7 +257,7 @@ class SolidCardDecorationPainter extends CustomPainter {
       oldDelegate.color != color || oldDelegate.alignLeft != alignLeft;
 }
 
-/// Logo ikon **aku bantu** (simbol hati + palang medis bercahaya).
+/// Logo ikon **Aku Bantu** dari aset resmi aplikasi.
 class AkuBantuLogoMark extends StatelessWidget {
   const AkuBantuLogoMark({super.key, this.size = 44});
 
@@ -267,6 +268,7 @@ class AkuBantuLogoMark extends StatelessWidget {
     return Container(
       width: size,
       height: size,
+      padding: EdgeInsets.all(size * 0.12),
       decoration: BoxDecoration(
         color: AppColors.pureWhite,
         borderRadius: BorderRadius.only(
@@ -277,26 +279,20 @@ class AkuBantuLogoMark extends StatelessWidget {
         ),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF0369A1).withValues(alpha: 0.28),
+            color: AppColors.deepBlue.withValues(alpha: 0.28),
             blurRadius: 14,
             offset: const Offset(0, 5),
           ),
         ],
       ),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Icon(
-            Icons.favorite_rounded,
-            color: AppColors.primaryBlue,
-            size: size * 0.62,
-          ),
-          Icon(
-            Icons.add_rounded,
-            color: AppColors.pureWhite,
-            size: size * 0.34,
-          ),
-        ],
+      child: Image.asset(
+        'assets/images/logo_aku_bantu.png',
+        fit: BoxFit.contain,
+        errorBuilder: (_, _, _) => Icon(
+          Icons.favorite_rounded,
+          color: AppColors.primaryBlue,
+          size: size * 0.56,
+        ),
       ),
     );
   }
@@ -627,7 +623,7 @@ Future<void> showEmergencyCallSheet(
               ),
               const SizedBox(height: 8),
               const Text(
-                'Layanan bebas pulsa 24 jam di Indonesia. Siapkan informasi lokasi dan kondisi singkat korban.',
+                'Layanan bebas pulsa 24 jam di Indonesia. Siapkan info lokasi dan kondisi singkat korban sebelum tersambung.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 15,
@@ -649,14 +645,14 @@ Future<void> showEmergencyCallSheet(
                 child: Row(
                   children: [
                     Icon(
-                      Icons.info_outline_rounded,
+                      Icons.checklist_rounded,
                       color: accentColor,
                       size: 20,
                     ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'Mode simulasi: Notifikasi pengingat darurat lokal untuk nomor $number akan ditampilkan.',
+                        'Sebutkan lokasi tepat, jumlah korban, dan apakah korban masih sadar/bernapas ke operator $number.',
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w700,
@@ -680,16 +676,18 @@ Future<void> showEmergencyCallSheet(
                       borderRadius: AppSpacing.asymA,
                     ),
                   ),
-                  onPressed: () {
+                  onPressed: () async {
                     Navigator.of(ctx).pop();
+                    final opened = await EmergencyDialer.dial(number);
                     try {
-                      NotificationService().showNotification(
+                      await NotificationService().showNotification(
                         id: int.tryParse(number) ?? 112,
-                        title: 'Panggilan $serviceLabel $number Diaktifkan',
+                        title: 'Panggilan $serviceLabel $number',
                         body:
                             'Tetap tenang, sampaikan lokasi dan kondisi korban ke operator $number.',
                       );
                     } catch (_) {}
+                    if (!context.mounted) return;
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
                         backgroundColor: accentColor,
@@ -700,7 +698,9 @@ Future<void> showEmergencyCallSheet(
                             const SizedBox(width: 10),
                             Expanded(
                               child: Text(
-                                'Menghubungkan ke $serviceLabel $number...',
+                                opened
+                                    ? 'Membuka panggilan ke $serviceLabel $number...'
+                                    : 'Silakan hubungi $serviceLabel $number melalui aplikasi telepon Anda.',
                               ),
                             ),
                           ],

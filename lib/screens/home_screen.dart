@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/first_aid_data.dart';
+import '../services/gemini_api_service.dart';
+import '../services/gemini_config_service.dart';
 import '../services/notification_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/gemini_settings_sheet.dart';
 import '../widgets/organic_waves.dart';
 import 'condition_analyzer_screen.dart';
 import 'live_ai_call_screen.dart';
@@ -18,13 +21,13 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  // State Form Ringkasan Darurat
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _locationController = TextEditingController();
   final TextEditingController _notesController = TextEditingController();
   String _selectedCondition = FirstAidRepository.conditionOptions.first;
   String _selectedConsciousness =
       FirstAidRepository.consciousnessOptions.first;
+  bool _isSubmittingForm = false;
 
   @override
   void dispose() {
@@ -74,7 +77,7 @@ class _HomeScreenState extends State<HomeScreen> {
         : _notesController.text.trim();
 
     return [
-      'RINGKASAN DARURAT — aku bantu',
+      'RINGKASAN DARURAT — Aku Bantu',
       'Nama Korban/Pelapor : $name',
       'Lokasi Kejadian     : $location',
       'Kondisi Utama       : $_selectedCondition',
@@ -82,7 +85,7 @@ class _HomeScreenState extends State<HomeScreen> {
       'Catatan Tambahan    : $notes',
       '',
       'Nomor Darurat: 112 | Ambulans: 119 | Damkar: 113',
-      'Catatan: Bukan pengganti tenaga medis profesional.',
+      'Aku bantu, tapi aku bukan pengganti tenaga medis profesional.',
     ].join('\n');
   }
 
@@ -106,7 +109,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
             SizedBox(width: 10),
             Expanded(
-              child: Text('Form ringkasan darurat berhasil disalin.'),
+              child: Text('Ringkasan darurat berhasil disalin.'),
             ),
           ],
         ),
@@ -114,18 +117,66 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _submitFormToGuide() {
-    final combined = [
-      _selectedCondition,
-      _selectedConsciousness,
-      _notesController.text.trim(),
-    ].where((s) => s.isNotEmpty).join(', ');
-    final scenario = FirstAidRepository.analyzeConditionText(combined);
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => TriageResultScreen(scenario: scenario),
-      ),
-    );
+  Future<void> _submitFormToGuide() async {
+    if (_isSubmittingForm) return;
+    if (!GeminiApiService.instance.isConfigured) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppColors.deepBlue,
+          content: const Text(
+            'Atur Gemini API Key dulu agar AI bisa memberi panduan sesuai kondisi.',
+          ),
+          action: SnackBarAction(
+            label: 'Atur',
+            textColor: AppColors.iceBlue,
+            onPressed: () => showGeminiSettingsSheet(context),
+          ),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _isSubmittingForm = true);
+    try {
+      final name = _nameController.text.trim();
+      final location = _locationController.text.trim();
+      final notes = _notesController.text.trim();
+      final detailedPrompt = [
+        'Kondisi Utama: $_selectedCondition',
+        'Status Kesadaran: $_selectedConsciousness',
+        if (name.isNotEmpty) 'Nama Korban/Pelapor: $name',
+        if (location.isNotEmpty) 'Lokasi: $location',
+        if (notes.isNotEmpty) 'Catatan Tambahan: $notes',
+      ].join('\n');
+      final scenario = await GeminiApiService.instance.analyzeCondition(
+        text: detailedPrompt,
+      );
+      if (!mounted) return;
+      setState(() => _isSubmittingForm = false);
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => TriageResultScreen(scenario: scenario),
+        ),
+      );
+    } on GeminiApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _isSubmittingForm = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppColors.emergencyRed,
+          content: Text(e.message),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSubmittingForm = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppColors.emergencyRed,
+          content: Text('Gagal terhubung ke AI: $e'),
+        ),
+      );
+    }
   }
 
   @override
@@ -142,16 +193,18 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // 1. Header Wave SOLID BIRU + Hero Card (2 warna: Putih & Biru)
+                  // 1. Header Wave Biru + Hero Card Mode Panggilan AI
                   Stack(
                     children: [
                       Padding(
-                        padding: const EdgeInsets.only(bottom: 48),
+                        padding: const EdgeInsets.only(bottom: 54),
                         child: ClipPath(
                           clipper: const HeaderWaveClipper(waveDepth: 36),
                           child: Container(
                             width: double.infinity,
-                            color: AppColors.primaryBlue,
+                            decoration: const BoxDecoration(
+                              gradient: AppColors.headerGradient,
+                            ),
                             child: CustomPaint(
                               painter: const OrganicHeaderDecorationPainter(
                                 accentColor: Colors.white,
@@ -161,7 +214,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                   AppSpacing.screenPadding,
                                   topPadding + 16,
                                   AppSpacing.screenPadding,
-                                  98,
+                                  102,
                                 ),
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -173,7 +226,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                         const Expanded(
                                           child: Row(
                                             children: [
-                                              AkuBantuLogoMark(size: 44),
+                                              AkuBantuLogoMark(size: 46),
                                               SizedBox(width: 12),
                                               Flexible(
                                                 child: Column(
@@ -181,7 +234,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                                       CrossAxisAlignment.start,
                                                   children: [
                                                     Text(
-                                                      'aku bantu',
+                                                      'Aku Bantu',
                                                       overflow:
                                                           TextOverflow.ellipsis,
                                                       style: TextStyle(
@@ -203,7 +256,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                                         fontWeight:
                                                             FontWeight.w600,
                                                         color:
-                                                            Color(0xFFE0F2FE),
+                                                            AppColors.iceBlue,
                                                       ),
                                                     ),
                                                   ],
@@ -213,49 +266,88 @@ class _HomeScreenState extends State<HomeScreen> {
                                           ),
                                         ),
                                         const SizedBox(width: 8),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 12,
-                                            vertical: 7,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: AppColors.pureWhite,
-                                            borderRadius:
-                                                BorderRadius.circular(999),
-                                            boxShadow: [
-                                              BoxShadow(
-                                                color: Colors.black
-                                                    .withValues(alpha: 0.14),
-                                                blurRadius: 10,
-                                                offset: const Offset(0, 4),
+                                        ValueListenableBuilder<bool>(
+                                          valueListenable: GeminiConfigService
+                                              .instance.configuredNotifier,
+                                          builder: (context, hasKey, _) {
+                                            return InkWell(
+                                              onTap: () =>
+                                                  showGeminiSettingsSheet(
+                                                context,
                                               ),
-                                            ],
-                                          ),
-                                          child: const Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              PulsingDot(
-                                                color: AppColors.primaryBlue,
-                                                size: 7,
-                                              ),
-                                              SizedBox(width: 6),
-                                              Text(
-                                                '24/7 SIAGA',
-                                                style: TextStyle(
-                                                  fontSize: 11.5,
-                                                  fontWeight: FontWeight.w900,
-                                                  color: AppColors.primaryBlue,
-                                                  letterSpacing: 0.3,
+                                              borderRadius:
+                                                  BorderRadius.circular(999),
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 12,
+                                                  vertical: 7,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: AppColors.pureWhite,
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                    999,
+                                                  ),
+                                                  boxShadow: [
+                                                    BoxShadow(
+                                                      color: Colors.black
+                                                          .withValues(
+                                                        alpha: 0.14,
+                                                      ),
+                                                      blurRadius: 10,
+                                                      offset:
+                                                          const Offset(0, 4),
+                                                    ),
+                                                  ],
+                                                ),
+                                                child: Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    PulsingDot(
+                                                      color: hasKey
+                                                          ? AppColors.safeGreen
+                                                          : AppColors
+                                                              .cautionAmber,
+                                                      size: 7,
+                                                    ),
+                                                    const SizedBox(width: 6),
+                                                    const Text(
+                                                      '24/7 SIAGA',
+                                                      style: TextStyle(
+                                                        fontSize: 11.5,
+                                                        fontWeight:
+                                                            FontWeight.w900,
+                                                        color:
+                                                            AppColors.deepBlue,
+                                                        letterSpacing: 0.3,
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 4),
+                                                    Icon(
+                                                      hasKey
+                                                          ? Icons
+                                                              .auto_awesome_rounded
+                                                          : Icons
+                                                              .vpn_key_rounded,
+                                                      size: 13,
+                                                      color: hasKey
+                                                          ? AppColors.safeGreen
+                                                          : AppColors
+                                                              .cautionAmber,
+                                                    ),
+                                                  ],
                                                 ),
                                               ),
-                                            ],
-                                          ),
+                                            );
+                                          },
                                         ),
                                       ],
                                     ),
                                     const SizedBox(height: 22),
                                     const Text(
-                                      'Ada keadaan darurat?\nKami siap bantu.',
+                                      'Ada keadaan darurat\naku siap bantu',
                                       style: TextStyle(
                                         fontSize: 25,
                                         fontWeight: FontWeight.w900,
@@ -266,7 +358,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                     ),
                                     const SizedBox(height: 6),
                                     Text(
-                                      'Panduan tenang, cepat, dan terstruktur dalam hitungan detik.',
+                                      'Panduan tenang, lugas, dan gampang diikuti dalam hitungan detik.',
                                       style: TextStyle(
                                         fontSize: 13.8,
                                         fontWeight: FontWeight.w500,
@@ -294,7 +386,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
                   const SizedBox(height: 20),
 
-                  // 2. Aksi Kamera Langsung (Putih & Biru Asimetris)
+                  // 2. Aksi Kamera Langsung
                   Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: AppSpacing.screenPadding,
@@ -316,7 +408,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         Expanded(
                           child: _TwoToneActionCard(
                             title: 'Cek Obat\n(OCR)',
-                            subtitle: 'Pindai kemasan\nobat langsung',
+                            subtitle: 'Foto kemasan\nobat langsung',
                             icon: Icons.document_scanner_rounded,
                             badgeLabel: 'KAMERA',
                             isSolidBlue: false,
@@ -330,7 +422,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
                   const SizedBox(height: 12),
 
-                  // 3. Aksi Input Teks (Analisis Luka/Kondisi & Obat via Teks)
+                  // 3. Aksi Input Teks
                   Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: AppSpacing.screenPadding,
@@ -339,7 +431,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       children: [
                         Expanded(
                           child: _CompactTextInputCard(
-                            title: 'Input Teks\nKondisi',
+                            title: 'Ketik\nKeluhan',
                             icon: Icons.edit_note_rounded,
                             isSolidBlue: false,
                             borderRadius: AppSpacing.asymB,
@@ -349,7 +441,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         const SizedBox(width: 14),
                         Expanded(
                           child: _CompactTextInputCard(
-                            title: 'Input Teks\nNama Obat',
+                            title: 'Ketik\nNama Obat',
                             icon: Icons.medication_rounded,
                             isSolidBlue: true,
                             borderRadius: AppSpacing.asymA,
@@ -362,7 +454,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
                   const SizedBox(height: 16),
 
-                  // 4. Panduan Pertolongan Offline (Solid Biru Asimetris)
+                  // 4. Buku Panduan Darurat Cepat
                   Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: AppSpacing.screenPadding,
@@ -383,10 +475,10 @@ class _HomeScreenState extends State<HomeScreen> {
                         vertical: 10,
                       ),
                       decoration: BoxDecoration(
-                        color: AppColors.pureWhite,
+                        color: AppColors.iceBlue.withValues(alpha: 0.45),
                         borderRadius: BorderRadius.circular(999),
                         border: Border.all(
-                          color: AppColors.primaryBlue.withValues(alpha: 0.30),
+                          color: AppColors.softBlue.withValues(alpha: 0.65),
                           width: 1.3,
                         ),
                       ),
@@ -395,18 +487,18 @@ class _HomeScreenState extends State<HomeScreen> {
                         children: [
                           Icon(
                             Icons.bolt_rounded,
-                            color: AppColors.primaryBlue,
+                            color: AppColors.deepBlue,
                             size: 18,
                           ),
                           SizedBox(width: 6),
                           Flexible(
                             child: Text(
-                              'Tanpa Login • Bantuan Instan Pertolongan Pertama',
+                              'Tanpa Login • Bantuan Cepat Pertolongan Pertama AI',
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 fontSize: 12.2,
                                 fontWeight: FontWeight.w800,
-                                color: AppColors.primaryBlueDark,
+                                color: AppColors.deepBlue,
                               ),
                             ),
                           ),
@@ -417,7 +509,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
                   const SizedBox(height: 22),
 
-                  // 5. RINGKASAN DARURAT (BERUPA FORM INTERAKTIF)
+                  // 5. FORM RINGKASAN DARURAT
                   Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: AppSpacing.screenPadding,
@@ -427,12 +519,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
                   const SizedBox(height: 22),
 
-                  // 6. Panel Bawah SOLID Biru dengan Grid Nomor Darurat Cepat
+                  // 6. Panel Bawah Nomor Darurat Cepat
                   ClipPath(
                     clipper: const AsymmetricDomeTopClipper(heightOffset: 24),
                     child: Container(
                       width: double.infinity,
-                      color: AppColors.primaryBlue,
+                      color: AppColors.deepBlue,
                       child: CustomPaint(
                         painter: const SolidCardDecorationPainter(
                           color: Colors.white,
@@ -469,7 +561,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                     style: TextStyle(
                                       fontSize: 12,
                                       fontWeight: FontWeight.w700,
-                                      color: Color(0xFFE0F2FE),
+                                      color: AppColors.iceBlue,
                                     ),
                                   ),
                                 ],
@@ -495,7 +587,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                             serviceLabel: item.label,
                                             accentColor: item.number == '112'
                                                 ? AppColors.emergencyRed
-                                                : AppColors.primaryBlue,
+                                                : AppColors.cyanBlue,
                                           ),
                                         ),
                                       ),
@@ -514,7 +606,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
-          // Panggilan Darurat 112 (Pengecualian warna MERAH)
           const _EmergencyBottomBar(),
         ],
       ),
@@ -533,7 +624,7 @@ class _HomeScreenState extends State<HomeScreen> {
               borderRadius: AppSpacing.asymPanel,
               boxShadow: AppShadows.softCard,
               border: Border.all(
-                color: AppColors.primaryBlue,
+                color: AppColors.cyanBlue,
                 width: 1.8,
               ),
             ),
@@ -546,21 +637,21 @@ class _HomeScreenState extends State<HomeScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Ringkasan Darurat',
+                        'Catatan Kondisi Cepat',
                         style: TextStyle(
                           fontSize: 18.5,
                           fontWeight: FontWeight.w900,
-                          color: AppColors.primaryBlueDark,
+                          color: AppColors.deepBlue,
                           letterSpacing: -0.2,
                         ),
                       ),
                       SizedBox(height: 2),
                       Text(
-                        'Isi data cepat untuk disalin atau diteruskan ke panduan',
+                        'Isi info singkat untuk dikirim ke 112 atau langsung tanya AI',
                         style: TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w500,
-                          color: AppColors.primaryBlue,
+                          color: AppColors.cyanBlue,
                         ),
                       ),
                     ],
@@ -568,7 +659,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 const SizedBox(height: 16),
 
-                // Nama Korban / Pelapor
                 const _FormLabel('Nama Korban / Pelapor'),
                 const SizedBox(height: 6),
                 _buildBlueTextField(
@@ -578,7 +668,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 const SizedBox(height: 12),
 
-                // Lokasi Kejadian
                 const _FormLabel('Lokasi / Alamat Kejadian'),
                 const SizedBox(height: 6),
                 _buildBlueTextField(
@@ -588,23 +677,22 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 const SizedBox(height: 12),
 
-                // Kondisi Utama (Dropdown)
                 const _FormLabel('Kondisi Utama / Gejala'),
                 const SizedBox(height: 6),
                 DropdownButtonFormField<String>(
                   initialValue: _selectedCondition,
                   isExpanded: true,
                   dropdownColor: AppColors.pureWhite,
-                  iconEnabledColor: AppColors.primaryBlue,
+                  iconEnabledColor: AppColors.cyanBlue,
                   style: const TextStyle(
                     fontSize: 14.5,
                     fontWeight: FontWeight.w700,
-                    color: AppColors.primaryBlueDark,
+                    color: AppColors.deepBlue,
                   ),
                   decoration: InputDecoration(
                     prefixIcon: const Icon(
                       Icons.medical_services_outlined,
-                      color: AppColors.primaryBlue,
+                      color: AppColors.cyanBlue,
                     ),
                     filled: true,
                     fillColor: AppColors.skyMist,
@@ -615,19 +703,19 @@ class _HomeScreenState extends State<HomeScreen> {
                     border: OutlineInputBorder(
                       borderRadius: AppSpacing.asymA,
                       borderSide: const BorderSide(
-                        color: AppColors.primaryBlue,
+                        color: AppColors.cyanBlue,
                       ),
                     ),
                     enabledBorder: OutlineInputBorder(
                       borderRadius: AppSpacing.asymA,
                       borderSide: BorderSide(
-                        color: AppColors.primaryBlue.withValues(alpha: 0.35),
+                        color: AppColors.cyanBlue.withValues(alpha: 0.35),
                       ),
                     ),
                     focusedBorder: const OutlineInputBorder(
                       borderRadius: AppSpacing.asymA,
                       borderSide: BorderSide(
-                        color: AppColors.primaryBlue,
+                        color: AppColors.cyanBlue,
                         width: 1.8,
                       ),
                     ),
@@ -650,8 +738,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 const SizedBox(height: 12),
 
-                // Status Kesadaran (Pilihan Putih / Biru)
-                const _FormLabel('Status Kesadaran Korban'),
+                const _FormLabel('Kesadaran Korban'),
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
@@ -668,11 +755,11 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         decoration: BoxDecoration(
                           color: active
-                              ? AppColors.primaryBlue
+                              ? AppColors.cyanBlue
                               : AppColors.pureWhite,
                           borderRadius: BorderRadius.circular(999),
                           border: Border.all(
-                            color: AppColors.primaryBlue,
+                            color: AppColors.cyanBlue,
                             width: 1.4,
                           ),
                         ),
@@ -683,7 +770,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             fontWeight: FontWeight.w800,
                             color: active
                                 ? AppColors.pureWhite
-                                : AppColors.primaryBlue,
+                                : AppColors.cyanBlue,
                           ),
                         ),
                       ),
@@ -692,18 +779,16 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 const SizedBox(height: 12),
 
-                // Catatan Tambahan
-                const _FormLabel('Catatan Tambahan / Alergi'),
+                const _FormLabel('Cerita Singkat / Alergi Obat'),
                 const SizedBox(height: 6),
                 _buildBlueTextField(
                   controller: _notesController,
-                  hint: 'Kronologi singkat, riwayat penyakit, atau alergi obat...',
+                  hint: 'Ceritakan kejadian singkat atau alergi obat kalau ada...',
                   icon: Icons.notes_rounded,
                   maxLines: 2,
                 ),
                 const SizedBox(height: 16),
 
-                // 2 Tombol Aksi Form (Putih outline biru & Biru solid)
                 Row(
                   children: [
                     Expanded(
@@ -712,9 +797,9 @@ class _HomeScreenState extends State<HomeScreen> {
                         child: OutlinedButton.icon(
                           onPressed: _copyFormSummary,
                           style: OutlinedButton.styleFrom(
-                            foregroundColor: AppColors.primaryBlue,
+                            foregroundColor: AppColors.deepBlue,
                             side: const BorderSide(
-                              color: AppColors.primaryBlue,
+                              color: AppColors.cyanBlue,
                               width: 1.7,
                             ),
                             shape: const RoundedRectangleBorder(
@@ -739,21 +824,35 @@ class _HomeScreenState extends State<HomeScreen> {
                       child: SizedBox(
                         height: 50,
                         child: ElevatedButton.icon(
-                          onPressed: _submitFormToGuide,
+                          onPressed:
+                              _isSubmittingForm ? null : _submitFormToGuide,
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.primaryBlue,
+                            backgroundColor: AppColors.deepBlue,
                             foregroundColor: AppColors.pureWhite,
                             elevation: 0,
                             shape: const RoundedRectangleBorder(
                               borderRadius: AppSpacing.asymA,
                             ),
                           ),
-                          icon: const Icon(Icons.assignment_turned_in_rounded,
-                              size: 19),
-                          label: const Text(
-                            'Lihat Panduan',
+                          icon: _isSubmittingForm
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    color: AppColors.pureWhite,
+                                    strokeWidth: 2.3,
+                                  ),
+                                )
+                              : const Icon(
+                                  Icons.assignment_turned_in_rounded,
+                                  size: 19,
+                                ),
+                          label: Text(
+                            _isSubmittingForm
+                                ? 'Menganalisis AI...'
+                                : 'Lihat Panduan AI',
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
+                            style: const TextStyle(
                               fontSize: 14.5,
                               fontWeight: FontWeight.w800,
                             ),
@@ -768,15 +867,14 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
 
-        // Floating corner icon button (Biru solid)
         Positioned(
           top: 0,
           right: 14,
           child: Material(
-            color: AppColors.primaryBlue,
+            color: AppColors.cyanBlue,
             shape: const CircleBorder(),
             elevation: 5,
-            shadowColor: AppColors.primaryBlue.withValues(alpha: 0.40),
+            shadowColor: AppColors.cyanBlue.withValues(alpha: 0.40),
             child: InkWell(
               onTap: _copyFormSummary,
               customBorder: const CircleBorder(),
@@ -808,16 +906,16 @@ class _HomeScreenState extends State<HomeScreen> {
       style: const TextStyle(
         fontSize: 14.5,
         fontWeight: FontWeight.w600,
-        color: AppColors.primaryBlueDark,
+        color: AppColors.deepBlue,
       ),
       decoration: InputDecoration(
         hintText: hint,
         hintStyle: TextStyle(
           fontSize: 13.5,
           fontWeight: FontWeight.w400,
-          color: AppColors.primaryBlue.withValues(alpha: 0.52),
+          color: AppColors.cyanBlue.withValues(alpha: 0.58),
         ),
-        prefixIcon: Icon(icon, color: AppColors.primaryBlue),
+        prefixIcon: Icon(icon, color: AppColors.cyanBlue),
         filled: true,
         fillColor: AppColors.skyMist,
         contentPadding: const EdgeInsets.symmetric(
@@ -827,19 +925,19 @@ class _HomeScreenState extends State<HomeScreen> {
         border: OutlineInputBorder(
           borderRadius: AppSpacing.asymA,
           borderSide: BorderSide(
-            color: AppColors.primaryBlue.withValues(alpha: 0.35),
+            color: AppColors.cyanBlue.withValues(alpha: 0.35),
           ),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: AppSpacing.asymA,
           borderSide: BorderSide(
-            color: AppColors.primaryBlue.withValues(alpha: 0.35),
+            color: AppColors.cyanBlue.withValues(alpha: 0.35),
           ),
         ),
         focusedBorder: const OutlineInputBorder(
           borderRadius: AppSpacing.asymA,
           borderSide: BorderSide(
-            color: AppColors.primaryBlue,
+            color: AppColors.cyanBlue,
             width: 1.8,
           ),
         ),
@@ -860,126 +958,243 @@ class _FormLabel extends StatelessWidget {
       style: const TextStyle(
         fontSize: 12.5,
         fontWeight: FontWeight.w800,
-        color: AppColors.primaryBlueDark,
+        color: AppColors.deepBlue,
       ),
     );
   }
 }
 
-class _HeroCallCard extends StatelessWidget {
+/// Hero Card Mode Panggilan AI dengan animasi subtle glow, pulse, dan animated gradient border
+/// selaras dengan palet warna biru: #086A9F, #1599CE, #78C7E8, #D9EEF6.
+class _HeroCallCard extends StatefulWidget {
   const _HeroCallCard({required this.onTap});
 
   final VoidCallback onTap;
 
   @override
+  State<_HeroCallCard> createState() => _HeroCallCardState();
+}
+
+class _HeroCallCardState extends State<_HeroCallCard>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _glowController;
+
+  @override
+  void initState() {
+    super.initState();
+    _glowController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2100),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _glowController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: AppColors.pureWhite,
-        borderRadius: AppSpacing.asymPanel,
-        boxShadow: AppShadows.elevatedHero,
-        border: Border.all(
-          color: AppColors.primaryBlue.withValues(alpha: 0.20),
-          width: 1.2,
-        ),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: AppSpacing.asymA,
-          child: Ink(
-            decoration: const BoxDecoration(
-              color: AppColors.primaryBlueDark,
-              borderRadius: AppSpacing.asymA,
+    return AnimatedBuilder(
+      animation: _glowController,
+      builder: (context, child) {
+        final t = Curves.easeInOut.transform(_glowController.value);
+        final borderColor = Color.lerp(
+          AppColors.softBlue,
+          AppColors.cyanBlue,
+          t,
+        )!;
+        final glowBlur = 18.0 + (t * 14.0);
+        final glowSpread = 0.5 + (t * 2.5);
+        final ringAlpha = 0.24 + (t * 0.30);
+
+        return Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            borderRadius: AppSpacing.asymPanel,
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                Color.lerp(AppColors.iceBlue, AppColors.softBlue, t)!,
+                borderColor,
+                Color.lerp(AppColors.cyanBlue, AppColors.deepBlue, t)!,
+              ],
             ),
-            child: ClipRRect(
-              borderRadius: AppSpacing.asymA,
-              child: CustomPaint(
-                painter: const SolidCardDecorationPainter(
-                  color: Colors.white,
-                  alignLeft: false,
+            boxShadow: [
+              BoxShadow(
+                color: AppColors.cyanBlue.withValues(alpha: ringAlpha),
+                blurRadius: glowBlur,
+                spreadRadius: glowSpread,
+                offset: const Offset(0, 8),
+              ),
+              BoxShadow(
+                color: AppColors.softBlue.withValues(alpha: 0.22 + (t * 0.18)),
+                blurRadius: 24 + (t * 10),
+                spreadRadius: 1,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: child,
+        );
+      },
+      child: Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: AppColors.pureWhite,
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(31),
+            topRight: const Radius.circular(12),
+            bottomLeft: const Radius.circular(19),
+            bottomRight: const Radius.circular(31),
+          ),
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: widget.onTap,
+            borderRadius: AppSpacing.asymA,
+            child: Ink(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    AppColors.deepBlue,
+                    AppColors.cyanBlue,
+                  ],
                 ),
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 58,
-                        height: 58,
-                        decoration: const BoxDecoration(
-                          color: AppColors.pureWhite,
-                          borderRadius: AppSpacing.asymB,
-                        ),
-                        child: const Stack(
-                          alignment: Alignment.center,
-                          children: [
-                            Positioned(
-                              left: 10,
-                              top: 13,
-                              child: Icon(
-                                Icons.videocam_rounded,
-                                color: AppColors.primaryBlue,
-                                size: 25,
-                              ),
+                borderRadius: AppSpacing.asymA,
+              ),
+              child: ClipRRect(
+                borderRadius: AppSpacing.asymA,
+                child: CustomPaint(
+                  painter: const SolidCardDecorationPainter(
+                    color: AppColors.iceBlue,
+                    alignLeft: false,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 16,
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 58,
+                          height: 58,
+                          decoration: BoxDecoration(
+                            color: AppColors.pureWhite,
+                            borderRadius: AppSpacing.asymB,
+                            border: Border.all(
+                              color: AppColors.iceBlue,
+                              width: 2,
                             ),
-                            Positioned(
-                              right: 8,
-                              bottom: 10,
-                              child: Icon(
-                                Icons.mic_rounded,
-                                color: AppColors.primaryBlueDark,
-                                size: 21,
+                          ),
+                          child: const Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              Positioned(
+                                left: 10,
+                                top: 13,
+                                child: Icon(
+                                  Icons.videocam_rounded,
+                                  color: AppColors.cyanBlue,
+                                  size: 25,
+                                ),
                               ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      const Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              'Mulai Panggilan Darurat AI',
-                              style: TextStyle(
-                                fontSize: 16.5,
-                                fontWeight: FontWeight.w900,
-                                color: AppColors.pureWhite,
-                                height: 1.2,
-                                letterSpacing: -0.2,
+                              Positioned(
+                                right: 8,
+                                bottom: 10,
+                                child: Icon(
+                                  Icons.mic_rounded,
+                                  color: AppColors.deepBlue,
+                                  size: 21,
+                                ),
                               ),
-                            ),
-                            SizedBox(height: 4),
-                            Text(
-                              'Bicara & nyalakan kamera langsung',
-                              style: TextStyle(
-                                fontSize: 12.8,
-                                fontWeight: FontWeight.w500,
-                                color: Color(0xFFE0F2FE),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.iceBlue.withValues(alpha: 0.24),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: AppColors.softBlue
+                                        .withValues(alpha: 0.65),
+                                  ),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    PulsingDot(
+                                      color: AppColors.iceBlue,
+                                      size: 5,
+                                    ),
+                                    SizedBox(width: 5),
+                                    Text(
+                                      'MODE PANGGILAN AI',
+                                      style: TextStyle(
+                                        fontSize: 9.8,
+                                        fontWeight: FontWeight.w900,
+                                        color: AppColors.iceBlue,
+                                        letterSpacing: 0.5,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                          ],
+                              const SizedBox(height: 5),
+                              const Text(
+                                'Mulai Panggilan Darurat AI',
+                                style: TextStyle(
+                                  fontSize: 16.5,
+                                  fontWeight: FontWeight.w900,
+                                  color: AppColors.pureWhite,
+                                  height: 1.18,
+                                  letterSpacing: -0.2,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              const Text(
+                                'Ngobrol & arahkan kamera langsung ke AI',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: AppColors.iceBlue,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Container(
-                        width: 38,
-                        height: 38,
-                        decoration: const BoxDecoration(
-                          color: AppColors.pureWhite,
-                          shape: BoxShape.circle,
+                        const SizedBox(width: 8),
+                        Container(
+                          width: 38,
+                          height: 38,
+                          decoration: const BoxDecoration(
+                            color: AppColors.pureWhite,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.arrow_forward_rounded,
+                            color: AppColors.deepBlue,
+                            size: 20,
+                          ),
                         ),
-                        child: const Icon(
-                          Icons.arrow_forward_rounded,
-                          color: AppColors.primaryBlueDark,
-                          size: 20,
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1012,20 +1227,20 @@ class _TwoToneActionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bg = isSolidBlue ? AppColors.primaryBlue : AppColors.pureWhite;
-    final fg = isSolidBlue ? AppColors.pureWhite : AppColors.primaryBlueDark;
+    final bg = isSolidBlue ? AppColors.cyanBlue : AppColors.pureWhite;
+    final fg = isSolidBlue ? AppColors.pureWhite : AppColors.deepBlue;
     final subFg = isSolidBlue
-        ? Colors.white.withValues(alpha: 0.90)
-        : AppColors.primaryBlue;
-    final iconBg = isSolidBlue ? AppColors.pureWhite : AppColors.primaryBlue;
-    final iconFg = isSolidBlue ? AppColors.primaryBlue : AppColors.pureWhite;
+        ? Colors.white.withValues(alpha: 0.92)
+        : AppColors.cyanBlue;
+    final iconBg = isSolidBlue ? AppColors.pureWhite : AppColors.cyanBlue;
+    final iconFg = isSolidBlue ? AppColors.cyanBlue : AppColors.pureWhite;
 
     return Container(
       decoration: BoxDecoration(
         color: bg,
         borderRadius: borderRadius,
         border: Border.all(
-          color: AppColors.primaryBlue,
+          color: AppColors.cyanBlue,
           width: 1.8,
         ),
         boxShadow: AppShadows.softCard,
@@ -1034,7 +1249,7 @@ class _TwoToneActionCard extends StatelessWidget {
         borderRadius: borderRadius,
         child: CustomPaint(
           painter: SolidCardDecorationPainter(
-            color: isSolidBlue ? Colors.white : AppColors.primaryBlue,
+            color: isSolidBlue ? Colors.white : AppColors.softBlue,
             alignLeft: !isSolidBlue,
           ),
           child: Material(
@@ -1073,7 +1288,7 @@ class _TwoToneActionCard extends StatelessWidget {
                             decoration: BoxDecoration(
                               color: isSolidBlue
                                   ? Colors.white.withValues(alpha: 0.24)
-                                  : AppColors.featureBlueTint,
+                                  : AppColors.iceBlue,
                               borderRadius: BorderRadius.circular(999),
                             ),
                             child: Text(
@@ -1084,7 +1299,7 @@ class _TwoToneActionCard extends StatelessWidget {
                                 fontWeight: FontWeight.w800,
                                 color: isSolidBlue
                                     ? AppColors.pureWhite
-                                    : AppColors.primaryBlue,
+                                    : AppColors.deepBlue,
                                 letterSpacing: 0.4,
                               ),
                             ),
@@ -1140,15 +1355,15 @@ class _CompactTextInputCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bg = isSolidBlue ? AppColors.primaryBlueDark : AppColors.pureWhite;
-    final fg = isSolidBlue ? AppColors.pureWhite : AppColors.primaryBlueDark;
+    final bg = isSolidBlue ? AppColors.deepBlue : AppColors.pureWhite;
+    final fg = isSolidBlue ? AppColors.pureWhite : AppColors.deepBlue;
 
     return Container(
       decoration: BoxDecoration(
         color: bg,
         borderRadius: borderRadius,
         border: Border.all(
-          color: isSolidBlue ? AppColors.primaryBlueDark : AppColors.primaryBlue,
+          color: isSolidBlue ? AppColors.deepBlue : AppColors.cyanBlue,
           width: 1.6,
         ),
         boxShadow: AppShadows.softCard,
@@ -1168,14 +1383,14 @@ class _CompactTextInputCard extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: isSolidBlue
                         ? AppColors.pureWhite
-                        : AppColors.primaryBlue,
+                        : AppColors.cyanBlue,
                     shape: BoxShape.circle,
                   ),
                   child: Icon(
                     icon,
                     size: 20,
                     color: isSolidBlue
-                        ? AppColors.primaryBlueDark
+                        ? AppColors.deepBlue
                         : AppColors.pureWhite,
                   ),
                 ),
@@ -1209,11 +1424,11 @@ class _OfflineGuideBannerCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       decoration: BoxDecoration(
-        color: AppColors.primaryBlue,
+        color: AppColors.cyanBlue,
         borderRadius: AppSpacing.asymA,
         boxShadow: [
           BoxShadow(
-            color: AppColors.primaryBlue.withValues(alpha: 0.28),
+            color: AppColors.cyanBlue.withValues(alpha: 0.28),
             blurRadius: 18,
             offset: const Offset(0, 8),
           ),
@@ -1241,7 +1456,7 @@ class _OfflineGuideBannerCard extends StatelessWidget {
                       ),
                       child: const Icon(
                         Icons.menu_book_rounded,
-                        color: AppColors.primaryBlue,
+                        color: AppColors.cyanBlue,
                         size: 27,
                       ),
                     ),
@@ -1260,7 +1475,7 @@ class _OfflineGuideBannerCard extends StatelessWidget {
                               borderRadius: BorderRadius.circular(999),
                             ),
                             child: const Text(
-                              'TANPA INTERNET • 6 PROTOKOL',
+                              'SIAP PAKAI • 6 PANDUAN DARURAT',
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 10,
@@ -1272,7 +1487,7 @@ class _OfflineGuideBannerCard extends StatelessWidget {
                           ),
                           const SizedBox(height: 5),
                           const Text(
-                            'Panduan Pertolongan Offline',
+                            'Panduan Pertolongan Cepat',
                             style: TextStyle(
                               fontSize: 16.5,
                               fontWeight: FontWeight.w900,
@@ -1282,7 +1497,7 @@ class _OfflineGuideBannerCard extends StatelessWidget {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'Luka bakar, tersedak, pingsan & CPR siap pakai.',
+                            'Luka bakar, tersedak, pingsan & tekan dada siap dibuka kapan saja.',
                             style: TextStyle(
                               fontSize: 12.2,
                               fontWeight: FontWeight.w500,
@@ -1307,7 +1522,7 @@ class _OfflineGuideBannerCard extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w900,
-                          color: AppColors.primaryBlue,
+                          color: AppColors.deepBlue,
                         ),
                       ),
                     ),
@@ -1336,7 +1551,7 @@ class _QuickNumberTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent =
-        contact.number == '112' ? AppColors.emergencyRed : AppColors.primaryBlue;
+        contact.number == '112' ? AppColors.emergencyRed : AppColors.deepBlue;
 
     return Material(
       color: AppColors.pureWhite,
@@ -1437,12 +1652,12 @@ class _EmergencyBottomBar extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            'Bukan pengganti tenaga medis profesional.',
+            'Aku bantu, tapi aku bukan pengganti tenaga medis profesional.',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 11.5,
               fontWeight: FontWeight.w600,
-              color: Colors.white.withValues(alpha: 0.90),
+              color: Colors.white.withValues(alpha: 0.94),
             ),
           ),
         ],

@@ -1,10 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_application_1/main.dart';
+import 'package:aku_bantu/main.dart';
+import 'package:aku_bantu/services/gemini_config_service.dart';
 
 void main() {
+  setUp(() {
+    GeminiConfigService.instance.resetForTest();
+  });
+
   testWidgets(
-      'Home displays white/blue UI with Ringkasan Darurat form, text analysis, offline guide, and camera screens',
+      'Home displays Aku Bantu branding, copywriting, animated AI Call highlight, clean OCR camera, and quick guide',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1080, 2600);
     tester.view.devicePixelRatio = 2.5;
@@ -14,60 +19,39 @@ void main() {
     await tester.pumpWidget(const MyApp());
     await tester.pump(const Duration(milliseconds: 300));
 
-    // Layar 1: Beranda — Form Ringkasan Darurat & fitur lengkap
-    expect(find.text('aku bantu'), findsOneWidget);
+    // 1. Verifikasi Rebranding, Headline, Highlight AI Call, & Disclaimer
+    expect(find.text('Aku Bantu'), findsOneWidget);
     expect(find.text('24/7 SIAGA'), findsOneWidget);
+    expect(find.text('Ada keadaan darurat\naku siap bantu'), findsOneWidget);
+    expect(find.text('MODE PANGGILAN AI'), findsOneWidget);
     expect(find.text('Mulai Panggilan Darurat AI'), findsOneWidget);
-    expect(find.text('Panduan Pertolongan Offline'), findsOneWidget);
-    expect(find.text('Ringkasan Darurat'), findsOneWidget);
-    expect(find.text('Nama Korban / Pelapor'), findsOneWidget);
-    expect(find.text('Lokasi / Alamat Kejadian'), findsOneWidget);
+    expect(find.text('Panduan Pertolongan Cepat'), findsOneWidget);
+    expect(find.text('Catatan Kondisi Cepat'), findsOneWidget);
     expect(find.text('PANGGIL DARURAT 112'), findsOneWidget);
-
-    // 1. Uji Input Teks Kondisi
-    await tester.tap(find.text('Input Teks\nKondisi'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Ceritakan Luka atau Kondisi'), findsOneWidget);
-    await tester.enterText(
-      find.byType(TextField).first,
-      'Jari teriris pisau berdarah',
+    expect(
+      find.text('Aku bantu, tapi aku bukan pengganti tenaga medis profesional.'),
+      findsOneWidget,
     );
-    await tester.tap(find.text('Analisis Kondisi Sekarang'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 600));
-    expect(find.text('Hasil Pertolongan Pertama'), findsOneWidget);
-    expect(find.text('Luka Sayat & Perdarahan'), findsOneWidget);
 
-    // Kembali 2x ke Beranda
-    await tester.tap(find.byIcon(Icons.arrow_back_ios_new_rounded));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    await tester.tap(find.byIcon(Icons.arrow_back_ios_new_rounded));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-
-    // 2. Uji Input Teks Nama Obat + Kamera OCR
-    await tester.tap(find.text('Input Teks\nNama Obat'));
+    // 2. Uji Layar Cek Obat (OCR) — kamera bersih tanpa overlay hasil mock sebelum scan
+    await tester.tap(find.text('Cek Obat\n(OCR)'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Cek Obat (OCR)'), findsOneWidget);
-    await tester.enterText(find.byType(TextField).first, 'antasida');
-    await tester.tap(find.text('Cek'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Antasida DOEN'), findsOneWidget);
+    expect(find.text('Pindai Kemasan'), findsOneWidget);
+    expect(find.text('Paracetamol 500mg'), findsNothing);
 
     // Kembali ke Beranda
     await tester.tap(find.byIcon(Icons.arrow_back_ios_new_rounded));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
 
-    // 3. Uji Panggilan AI (mount kamera aman)
+    // 3. Uji Panggilan AI — tanpa simulasi, menampilkan pesan butuh API key bila belum diatur
     await tester.tap(find.text('Mulai Panggilan Darurat AI'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('AI MENDENGARKAN...'), findsOneWidget);
+    expect(find.text('Arahan Aku Bantu AI'), findsOneWidget);
+    expect(find.text('Atur API Key'), findsOneWidget);
 
     // Kembali ke Beranda
     await tester.tap(find.byIcon(Icons.arrow_back_ios_new_rounded));
@@ -78,15 +62,15 @@ void main() {
     await tester.tap(find.text('Foto Luka /\nGejala'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Ambil Foto & Analisis'), findsOneWidget);
+    expect(find.text('Ambil Foto & Cek AI'), findsOneWidget);
 
     // Kembali ke Beranda
     await tester.tap(find.byIcon(Icons.arrow_back_ios_new_rounded));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
 
-    // 5. Uji Panduan Pertolongan Offline
-    await tester.tap(find.text('Panduan Pertolongan Offline'));
+    // 5. Uji Panduan Pertolongan Cepat
+    await tester.tap(find.text('Panduan Pertolongan Cepat'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('TANPA INTERNET'), findsOneWidget);

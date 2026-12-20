@@ -149,7 +149,7 @@ class _OfflineGuideScreenState extends State<OfflineGuideScreen> {
                                     ),
                                     const SizedBox(height: 18),
                                     const Text(
-                                      'Panduan Pertolongan\nOffline',
+                                      'Panduan Pertolongan\nCepat',
                                       style: TextStyle(
                                         fontSize: 25,
                                         fontWeight: FontWeight.w900,
@@ -160,7 +160,7 @@ class _OfflineGuideScreenState extends State<OfflineGuideScreen> {
                                     ),
                                     const SizedBox(height: 6),
                                     Text(
-                                      '6 protokol darurat tersimpan langsung di perangkat Anda.',
+                                      '6 panduan darurat siap pakai dengan bahasa yang gampang diikuti.',
                                       style: TextStyle(
                                         fontSize: 13.5,
                                         fontWeight: FontWeight.w500,
