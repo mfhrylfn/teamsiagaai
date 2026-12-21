@@ -1,10 +1,9 @@
 import 'dart:convert';
-
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-
 import '../models/first_aid_data.dart';
 import 'gemini_config_service.dart';
+import 'gemini_prompts.dart';
 
 class GeminiApiException implements Exception {
   const GeminiApiException(this.message, {this.statusCode});
@@ -12,8 +11,12 @@ class GeminiApiException implements Exception {
   final String message;
   final int? statusCode;
 
-  String get displayMessage =>
-      statusCode == null ? message : 'Gemini (HTTP $statusCode): $message';
+  String get displayMessage {
+    if (statusCode != null && !message.contains('HTTP ')) {
+      return '$message (HTTP $statusCode)';
+    }
+    return message;
+  }
 
   @override
   String toString() => statusCode != null
@@ -23,13 +26,15 @@ class GeminiApiException implements Exception {
 
 /// Layanan klien REST untuk Gemini Interactions API lintas platform (Android & Web).
 ///
-/// Pembagian beban model untuk efisiensi kuota & stabilitas di Google AI Studio:
+/// Pembagian beban model:
 /// - `gemini-3.5-flash-lite`: analisis kondisi cepat, form darurat, & verifikasi API.
-/// OCR dan ringkasan juga memakai model cepat. Model Flash digunakan sebagai
-/// cadangan jika model utama tidak tersedia.
+/// - `gemini-3.8-flash`: OCR kemasan obat & ringkasan konteks medis pasca-live
+///   (dengan fallback otomatis ke `gemini-3.5-flash-lite` bila terjadi 429/503).
 class GeminiApiService {
-  GeminiApiService({this._httpClient, GeminiConfigService? configService})
-    : _config = configService ?? GeminiConfigService.instance;
+  GeminiApiService({
+    this._httpClient,
+    GeminiConfigService? configService,
+  }) : _config = configService ?? GeminiConfigService.instance;
 
   static GeminiApiService instance = GeminiApiService();
 
@@ -50,183 +55,6 @@ class GeminiApiService {
 
   static const Duration _defaultTimeout = Duration(seconds: 35);
 
-  static const String _firstAidSystemInstruction = '''
-Kamu adalah "Aku Bantu", asisten pertolongan pertama darurat berbahasa Indonesia yang tenang, ramah, lugas, dan mudah dipahami orang awam saat panik.
-Tugasmu menilai kondisi korban dari cerita teks dan/atau foto luka/gejala, lalu membuat panduan pertolongan pertama yang praktis dan aman.
-
-Aturan wajib:
-1. Selalu utamakan keselamatan: kalau ada tanda bahaya (nyeri dada, sesak napas berat, pingsan/tidak sadar, darah mengalir deras tidak berhenti, luka bakar luas/di wajah/listrik/kimia, alergi berat/bengkak wajah, kejang, atau cedera kepala/leher), wajib set "triage" ke "emergency".
-2. Gunakan bahasa Indonesia sehari-hari yang santai, jelas, dan langsung ke tindakan (hindari istilah medis kaku seperti "kompresi", "resusitasi", "dicurigai derajat", "aktivasi", dll — jelaskan dengan bahasa sederhana seperti "tekan dada", "luka bakar melepuh", "hubungi 112").
-3. Berikan 3 sampai 5 langkah paling penting secara urut, dengan label waktu/tindakan singkat di "duration_badge".
-4. Sertakan minimal 2 larangan jelas ("do_not_list") yang diawali kata "JANGAN".
-5. Jangan memvonis penyakit secara pasti; tetap arahkan ke 112 atau dokter bila gejala berat atau tidak membaik.
-''';
-
-  static const String _postLiveSummarySystemInstruction = '''
-Kamu adalah "Aku Bantu", asisten perangkum medis pasca-sesi Panggilan Darurat Live.
-Tugasmu membuat ringkasan pertolongan pertama terstruktur yang 100% berakar pada transkrip percakapan dan konteks visual (jika ada) selama sesi Live berlangsung.
-
-Aturan keras akurasi ringkasan pasca-live:
-1. DILARANG mengarang skenario umum yang tidak pernah dibahas di transkrip (misal mengarang luka bakar bila transkrip membahas tersedak, pingsan, luka sayat, atau sesak napas).
-2. Ekstrak keluhan utama, bagian tubuh, kondisi kesadaran, dugaan awal, dan saran yang sudah disampaikan selama sesi Live ke dalam JSON ringkasan.
-3. Jika ada tanda darurat yang muncul dalam percakapan, wajib set "triage" ke "emergency".
-4. Gunakan bahasa Indonesia yang santai, jelas, empatik, dan gampang diikuti oleh orang awam.
-5. Jika transkrip sangat singkat, tetap rangkum apa adanya sesuai konteks yang terekam dan berikan langkah pengecekan awal yang relevan.
-''';
-
-  static const String _medicineSystemInstruction = '''
-Kamu adalah asisten farmasi "Aku Bantu" untuk fitur Cek Obat (OCR).
-Tugasmu membaca nama obat, dosis, bentuk obat, dan golongan obat dari foto kemasan/strip obat dan/atau nama obat yang diketik pengguna.
-
-Aturan wajib:
-1. Tentukan "drug_class" sesuai golongan obat BPOM Indonesia:
-   - "bebas" untuk Obat Bebas (lingkaran hijau)
-   - "bebas_terbatas" untuk Obat Bebas Terbatas (lingkaran biru)
-   - "keras" untuk Obat Keras / Antibiotik / Wajib Resep (lingkaran merah K)
-   - "perlu_verifikasi" jika tulisan kemasan buram, terpotong, atau tidak yakin.
-2. Jangan menebak nama obat jika foto tidak terbaca jelas — jujur nyatakan tidak terbaca jelas di "name"/"warning" dan sarankan foto ulang atau tanyakan ke apoteker.
-3. Jelaskan kegunaan utama, aturan pakai umum, peringatan penting, dan efek samping dengan bahasa Indonesia sehari-hari yang mudah dimengerti.
-''';
-
-  static final Map<String, dynamic> _firstAidResponseSchema = {
-    'type': 'object',
-    'properties': {
-      'category': {
-        'type': 'string',
-        'description': 'Kategori singkat kondisi, misal Luka Bakar, Luka Sayat, Tersedak, Pingsan, Darurat.',
-      },
-      'title': {
-        'type': 'string',
-        'description': 'Judul kondisi yang jelas dalam bahasa Indonesia awam.',
-      },
-      'triage': {
-        'type': 'string',
-        'enum': ['safe', 'caution', 'emergency'],
-        'description': 'Tingkat urgensi: safe (Aman), caution (Waspada), atau emergency (Darurat).',
-      },
-      'summary': {
-        'type': 'string',
-        'description': 'Ringkasan 1-2 kalimat mengenai kondisi yang dibahas/terlihat dan tingkat urgensinya.',
-      },
-      'live_caption': {
-        'type': 'string',
-        'description': 'Satu kalimat instruksi suara singkat yang menenangkan.',
-      },
-      'steps': {
-        'type': 'array',
-        'description': 'Tiga sampai lima langkah pertolongan yang relevan.',
-        'minItems': 3,
-        'maxItems': 5,
-        'items': {
-          'type': 'object',
-          'properties': {
-            'title': {
-              'type': 'string',
-              'description': 'Langkah tindakan utama yang singkat dan jelas.',
-            },
-            'detail': {
-              'type': 'string',
-              'description':
-                  'Cara melakukan langkah ini dengan bahasa santai dan lugas.',
-            },
-            'duration_badge': {
-              'type': 'string',
-              'description': 'Label singkat waktu/prioritas, misal "15 Menit", "Segera", "5 Menit", "Sekarang".',
-            },
-          },
-          'required': ['title', 'detail', 'duration_badge'],
-        },
-      },
-      'do_not_list': {
-        'type': 'array',
-        'description': 'Dua sampai empat larangan yang relevan.',
-        'minItems': 2,
-        'maxItems': 4,
-        'items': {
-          'type': 'string',
-          'description': 'Larangan tegas diawali kata JANGAN.',
-        },
-      },
-    },
-    'required': [
-      'category',
-      'title',
-      'triage',
-      'summary',
-      'live_caption',
-      'steps',
-      'do_not_list',
-    ],
-  };
-
-  // Batas jumlah item diminta melalui instruksi untuk ringkasan pasca-live.
-  static final Map<String, dynamic> _postLiveResponseSchema = () {
-    final properties = Map<String, dynamic>.from(
-      _firstAidResponseSchema['properties'] as Map,
-    );
-    for (final key in ['steps', 'do_not_list']) {
-      final arraySchema = Map<String, dynamic>.from(properties[key] as Map);
-      arraySchema.remove('minItems');
-      arraySchema.remove('maxItems');
-      properties[key] = arraySchema;
-    }
-    return {..._firstAidResponseSchema, 'properties': properties};
-  }();
-
-  static final Map<String, dynamic> _medicineResponseSchema = {
-    'type': 'object',
-    'properties': {
-      'name': {
-        'type': 'string',
-        'description': 'Nama obat dan dosisnya, misal Paracetamol 500mg.',
-      },
-      'subtitle': {
-        'type': 'string',
-        'description': 'Bentuk obat dan info kemasan singkat, misal Tablet • Strip Kemasan.',
-      },
-      'drug_class': {
-        'type': 'string',
-        'enum': ['bebas', 'bebas_terbatas', 'keras', 'perlu_verifikasi'],
-        'description': 'Golongan obat BPOM.',
-      },
-      'category_label': {
-        'type': 'string',
-        'description': 'Label golongan bahasa Indonesia, misal "Obat Bebas (Hijau)" atau "Obat Keras (Merah)".',
-      },
-      'indication': {
-        'type': 'string',
-        'description': 'Kegunaan utama obat dengan bahasa awam.',
-      },
-      'dosage': {
-        'type': 'string',
-        'description': 'Aturan pakai umum atau kewajiban resep dokter.',
-      },
-      'warning': {
-        'type': 'string',
-        'description': 'Peringatan penting sebelum minum obat ini.',
-      },
-      'side_effects': {
-        'type': 'string',
-        'description': 'Efek samping umum yang mungkin muncul.',
-      },
-      'confidence': {
-        'type': 'string',
-        'description': 'Tingkat keyakinan pembacaan, misal "AI 96%" atau "Perlu Cek Ulang".',
-      },
-    },
-    'required': [
-      'name',
-      'subtitle',
-      'drug_class',
-      'category_label',
-      'indication',
-      'dosage',
-      'warning',
-      'side_effects',
-      'confidence',
-    ],
-  };
-
   bool get isConfigured => _config.hasApiKey;
 
   /// Menganalisis kondisi/luka pengguna menggunakan model cepat (`gemini-3.5-flash-lite`).
@@ -243,36 +71,23 @@ Aturan wajib:
       );
     }
 
-    final inputItems = <Map<String, dynamic>>[];
-    final promptBuffer = StringBuffer()
-      ..writeln(
-        'Nilai kondisi pertolongan pertama berdasarkan informasi berikut dan kembalikan JSON terstruktur:',
-      );
-    if (trimmedText.isNotEmpty) {
-      promptBuffer.writeln('Keluhan pengguna: "$trimmedText"');
-    } else {
-      promptBuffer.writeln(
-        'Pengguna hanya mengirim foto luka/gejala. Amati foto dengan hati-hati.',
-      );
-    }
+    final prompt = trimmedText.isNotEmpty
+        ? 'Nilai kondisi pertolongan pertama berdasarkan keluhan berikut:\nKeluhan pengguna: "$trimmedText"'
+        : 'Nilai kondisi pertolongan pertama dari foto luka/gejala berikut dengan hati-hati.';
 
-    inputItems.add({'type': 'text', 'text': promptBuffer.toString()});
-
-    if (imageBytes != null && imageBytes.isNotEmpty) {
-      inputItems.add({
-        'type': 'image',
-        'data': base64Encode(imageBytes),
-        'mime_type': mimeType,
-      });
-    }
+    final inputItems = _buildMultimodalInput(
+      prompt: prompt,
+      imageBytes: imageBytes,
+      mimeType: mimeType,
+    );
 
     final jsonResult = await _createStructuredInteraction(
       model: GeminiConfigService.fastModel,
       fallbackModel: GeminiConfigService.accurateModel,
       thinkingLevel: 'minimal',
-      systemInstruction: _firstAidSystemInstruction,
+      systemInstruction: GeminiPrompts.firstAidSystemInstruction,
       input: inputItems,
-      schema: _firstAidResponseSchema,
+      schema: GeminiPrompts.firstAidResponseSchema,
     );
 
     return FirstAidScenario.fromGeminiJson(
@@ -281,7 +96,7 @@ Aturan wajib:
     );
   }
 
-  /// Mengenali kemasan obat (OCR) atau mencari info obat.
+  /// Mengenali kemasan obat (OCR) atau mencari info obat memakai model akurat (`gemini-3.8-flash`).
   Future<MedicineInfo> analyzeMedicine({
     String? query,
     Uint8List? imageBytes,
@@ -294,52 +109,44 @@ Aturan wajib:
       );
     }
 
-    final inputItems = <Map<String, dynamic>>[];
-    final promptBuffer = StringBuffer()
-      ..writeln(
-        'Identifikasi informasi obat berikut untuk pengguna di Indonesia dan kembalikan JSON sesuai skema.',
-      );
+    final prompt = StringBuffer(
+      'Identifikasi informasi obat berikut untuk pengguna di Indonesia dan kembalikan JSON sesuai skema.',
+    );
     if (imageBytes != null && imageBytes.isNotEmpty) {
-      promptBuffer.writeln(
-        'Baca teks nama obat, dosis (mg/ml), bentuk sediaan, dan logo golongan pada foto kemasan/strip obat ini dengan teliti.',
+      prompt.write(
+        '\nBaca teks nama obat, dosis (mg/ml), bentuk sediaan, dan logo golongan pada foto kemasan/strip obat ini dengan teliti.',
       );
     }
     if (trimmedQuery.isNotEmpty) {
-      promptBuffer.writeln('Nama obat / kata kunci pengguna: "$trimmedQuery"');
+      prompt.write('\nNama obat / kata kunci pengguna: "$trimmedQuery"');
     }
 
-    inputItems.add({'type': 'text', 'text': promptBuffer.toString()});
-
-    if (imageBytes != null && imageBytes.isNotEmpty) {
-      inputItems.add({
-        'type': 'image',
-        'data': base64Encode(imageBytes),
-        'mime_type': mimeType,
-      });
-    }
+    final inputItems = _buildMultimodalInput(
+      prompt: prompt.toString(),
+      imageBytes: imageBytes,
+      mimeType: mimeType,
+    );
 
     final jsonResult = await _createStructuredInteraction(
       model: GeminiConfigService.fastModel,
       fallbackModel: GeminiConfigService.accurateModel,
       thinkingLevel: 'low',
-      systemInstruction: _medicineSystemInstruction,
+      systemInstruction: GeminiPrompts.medicineSystemInstruction,
       input: inputItems,
-      schema: _medicineResponseSchema,
+      schema: GeminiPrompts.medicineResponseSchema,
     );
 
     return MedicineInfo.fromGeminiJson(jsonResult);
   }
 
-  /// Merangkum konteks dan percakapan sesi Live melalui API teks.
+  /// Merangkum konteks diagnosa & percakapan sesi Live memakai model akurat (`gemini-3.8-flash`).
   Future<FirstAidScenario> summarizeLiveCall({
     required List<String> transcriptTurns,
     Uint8List? latestFrameBytes,
     String? capturedImagePath,
   }) async {
-    final cleanedTurns = transcriptTurns
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
-        .toList();
+    final cleanedTurns =
+        transcriptTurns.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
 
     if (cleanedTurns.isEmpty &&
         (latestFrameBytes == null || latestFrameBytes.isEmpty)) {
@@ -352,11 +159,7 @@ Aturan wajib:
         ? '(Tidak ada teks percakapan yang terekam; evaluasi dari gambar kamera terakhir yang dikirim selama panggilan.)'
         : cleanedTurns.join('\n');
 
-    final inputItems = <Map<String, dynamic>>[
-      {
-        'type': 'text',
-        'text':
-            '''
+    final prompt = '''
 Berikut adalah catatan transkrip lengkap dari sesi Panggilan Darurat Live antara penolong dan Aku Bantu AI:
 
 --- TRANSKRIP SESI LIVE ---
@@ -366,66 +169,64 @@ $transcriptText
 Instruksi:
 1. Rangkum kondisi utama, gejala, dan tingkat triase SESUAI dengan masalah yang benar-benar dibahas pada transkrip di atas (dan foto kamera terakhir jika terlampir).
 2. Jangan menyimpang ke kondisi lain yang tidak ada dalam transkrip.
-3. Susun 3–5 langkah pertolongan lanjutan dan 2–4 larangan yang relevan dengan kondisi tersebut menggunakan bahasa Indonesia yang santai dan jelas.
-''',
-      },
-    ];
+3. Susun 3–5 langkah pertolongan lanjutan serta larangan yang relevan dengan kondisi tersebut menggunakan bahasa Indonesia yang santai dan jelas.
+''';
 
-    if (latestFrameBytes != null && latestFrameBytes.isNotEmpty) {
-      inputItems.add({
-        'type': 'image',
-        'data': base64Encode(latestFrameBytes),
-        'mime_type': detectImageMimeType(latestFrameBytes),
-      });
-    }
+    final mimeType = latestFrameBytes != null && latestFrameBytes.isNotEmpty
+        ? detectImageMimeType(latestFrameBytes)
+        : 'image/jpeg';
+    final inputItems = _buildMultimodalInput(
+      prompt: prompt,
+      imageBytes: latestFrameBytes,
+      mimeType: mimeType,
+    );
 
-    Future<Map<String, dynamic>> summarize(List<Map<String, dynamic>> items) {
-      return _createStructuredInteraction(
+    Map<String, dynamic> jsonResult;
+    var usedWithoutFrame = false;
+    try {
+      jsonResult = await _createStructuredInteraction(
         model: GeminiConfigService.fastModel,
         fallbackModel: GeminiConfigService.accurateModel,
         thinkingLevel: 'low',
-        systemInstruction: _postLiveSummarySystemInstruction,
-        input: items,
-        schema: _postLiveResponseSchema,
+        systemInstruction: GeminiPrompts.postLiveSummarySystemInstruction,
+        input: inputItems,
+        schema: GeminiPrompts.firstAidResponseSchema,
       );
-    }
-
-    var usedTranscriptOnly = false;
-    late final Map<String, dynamic> jsonResult;
-    try {
-      jsonResult = await summarize(inputItems);
-    } on GeminiApiException catch (error) {
-      final status = error.statusCode;
-      final canOmitImage =
-          status == 413 ||
-          status == 415 ||
-          status == 429 ||
-          (status != null && status >= 500);
-      if (inputItems.length < 2 || cleanedTurns.isEmpty || !canOmitImage) {
+    } on GeminiApiException catch (e) {
+      final hasImage =
+          latestFrameBytes != null && latestFrameBytes.isNotEmpty;
+      if (hasImage && _isFallbackEligible(e)) {
+        usedWithoutFrame = true;
+        jsonResult = await _createStructuredInteraction(
+          model: GeminiConfigService.fastModel,
+          thinkingLevel: 'low',
+          systemInstruction: GeminiPrompts.postLiveSummarySystemInstruction,
+          input: _buildMultimodalInput(prompt: prompt),
+          schema: GeminiPrompts.firstAidResponseSchema,
+        );
+      } else {
         rethrow;
       }
-      jsonResult = await summarize([inputItems.first]);
-      usedTranscriptOnly = true;
     }
 
-    final scenario = FirstAidScenario.fromGeminiJson(
+    if (usedWithoutFrame) {
+      final existingSummary =
+          (jsonResult['summary'] as String?)?.trim() ?? '';
+      jsonResult['summary'] = existingSummary.isEmpty
+          ? 'Ringkasan dibuat tanpa foto terakhir karena kendala jaringan.'
+          : '$existingSummary (Ringkasan dibuat tanpa foto terakhir karena kendala jaringan.)';
+    }
+
+    return FirstAidScenario.fromGeminiJson(
       jsonResult,
       capturedImagePath: capturedImagePath,
     );
-    return usedTranscriptOnly
-        ? scenario.copyWith(
-            summary:
-                '${scenario.summary}\n\n'
-                'Ringkasan dibuat dari transkrip tanpa foto terakhir setelah '
-                'permintaan dengan foto gagal. Periksa kembali kondisi yang terlihat pada kamera.',
-          )
-        : scenario;
   }
 
   /// Menguji konektivitas & validitas API key dengan model ringan (`gemini-3.5-flash-lite`).
   Future<void> verifyApiKey(String candidateKey) async {
     final key = candidateKey.trim();
-    if (key.isEmpty) {
+    if (key.isEmpty && !_config.isUsingProxy) {
       throw const GeminiApiException('API key tidak boleh kosong.');
     }
 
@@ -440,6 +241,22 @@ Instruksi:
     );
   }
 
+  List<Map<String, dynamic>> _buildMultimodalInput({
+    required String prompt,
+    Uint8List? imageBytes,
+    String mimeType = 'image/jpeg',
+  }) {
+    return [
+      {'type': 'text', 'text': prompt},
+      if (imageBytes != null && imageBytes.isNotEmpty)
+        {
+          'type': 'image',
+          'data': base64Encode(imageBytes),
+          'mime_type': mimeType,
+        },
+    ];
+  }
+
   Future<Map<String, dynamic>> _createStructuredInteraction({
     required String model,
     String? fallbackModel,
@@ -448,25 +265,25 @@ Instruksi:
     required List<Map<String, dynamic>> input,
     required Map<String, dynamic> schema,
   }) async {
-    final key = _config.apiKey;
-    if (key.isEmpty) {
+    if (!_config.hasApiKey) {
       throw const GeminiApiException(
         'Gemini API Key belum diatur. Ketuk ikon AI / 24/7 SIAGA untuk mengaturnya.',
       );
     }
 
     Map<String, dynamic> buildRequestBody(String targetModel) {
-      // Model Flash tidak mendukung tingkat thinking minimal.
       final effectiveThinking =
           (targetModel == GeminiConfigService.accurateModel &&
-              thinkingLevel == 'minimal')
-          ? 'low'
-          : thinkingLevel;
+                  thinkingLevel == 'minimal')
+              ? 'low'
+              : thinkingLevel;
       return {
         'model': targetModel,
         'system_instruction': systemInstruction,
         'input': input,
-        'generation_config': {'thinking_level': effectiveThinking},
+        'generation_config': {
+          'thinking_level': effectiveThinking,
+        },
         'response_format': {
           'type': 'text',
           'mime_type': 'application/json',
@@ -479,30 +296,15 @@ Instruksi:
     late final Map<String, dynamic> payload;
     try {
       payload = await _postInteraction(
-        apiKey: key,
+        apiKey: _config.apiKey,
         body: buildRequestBody(model),
       );
     } on GeminiApiException catch (e) {
-      final message = e.message.toLowerCase();
-      final modelUnsupported =
-          e.statusCode == 400 &&
-          ((message.contains('model') &&
-                  (message.contains('not supported') ||
-                      message.contains('not found'))) ||
-              (message.contains('thinking') && message.contains('support')));
-      final canRetryWithFallback =
-          e.statusCode == 404 ||
-          e.statusCode == 429 ||
-          (e.statusCode != null && e.statusCode! >= 500) ||
-          modelUnsupported ||
-          (e.statusCode == null &&
-              (message.contains('high demand') ||
-                  message.contains('unavailable')));
-      if (canRetryWithFallback &&
+      if (_isFallbackEligible(e) &&
           fallbackModel != null &&
           fallbackModel != model) {
         payload = await _postInteraction(
-          apiKey: key,
+          apiKey: _config.apiKey,
           body: buildRequestBody(fallbackModel),
         );
       } else {
@@ -525,13 +327,21 @@ Instruksi:
       }
       throw const GeminiApiException('Format JSON respons tidak valid.');
     } on FormatException catch (e) {
-      throw GeminiApiException(
-        'Gagal mem-parsing JSON dari Gemini: ${e.message}',
-      );
+      throw GeminiApiException('Gagal mem-parsing JSON dari Gemini: ${e.message}');
     }
   }
 
-  /// Mendeteksi MIME type gambar dari header bytes (JPEG/PNG/WebP) dengan aman.
+  bool _isFallbackEligible(GeminiApiException e) {
+    final lower = e.message.toLowerCase();
+    return e.statusCode == 404 ||
+        e.statusCode == 429 ||
+        (e.statusCode != null && e.statusCode! >= 500) ||
+        lower.contains('high demand') ||
+        lower.contains('unavailable') ||
+        lower.contains('not found');
+  }
+
+  /// Mendeteksi MIME type gambar dari header bytes (JPEG/PNG/WebP).
   static String detectImageMimeType(Uint8List bytes, {String? fallback}) {
     if (bytes.length >= 4 &&
         bytes[0] == 0x89 &&
@@ -570,7 +380,7 @@ Instruksi:
     final uri = Uri.parse(_config.interactionsEndpoint);
     final headers = <String, String>{
       'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
+      if (apiKey.isNotEmpty) 'x-goog-api-key': apiKey,
       if (!kIsWeb) 'Api-Revision': GeminiConfigService.apiRevisionHeader,
     };
 
@@ -592,8 +402,7 @@ Instruksi:
     } catch (_) {}
 
     if (response.statusCode >= 400) {
-      final errorMessage =
-          _extractErrorMessage(decoded) ??
+      final errorMessage = _extractErrorMessage(decoded) ??
           'Permintaan Gemini API gagal (HTTP ${response.statusCode}).';
       throw GeminiApiException(errorMessage, statusCode: response.statusCode);
     }
@@ -603,9 +412,8 @@ Instruksi:
     }
 
     final status = decoded['status']?.toString();
-    if (status == 'failed' || status == 'cancelled' || status == 'incomplete') {
-      final errorMessage =
-          _extractErrorMessage(decoded) ??
+    if (status == 'failed' || status == 'cancelled') {
+      final errorMessage = _extractErrorMessage(decoded) ??
           'Interaksi Gemini berakhir dengan status "$status".';
       throw GeminiApiException(errorMessage);
     }
@@ -630,7 +438,6 @@ Instruksi:
     return null;
   }
 
-  /// Mengekstrak teks model dari struktur `steps` pada Gemini Interactions API.
   @visibleForTesting
   static String? extractOutputText(Map<String, dynamic> payload) {
     final steps = payload['steps'];
@@ -638,8 +445,7 @@ Instruksi:
 
     String? lastModelOutput;
     for (final step in steps) {
-      if (step is! Map) continue;
-      if (step['type'] != 'model_output') continue;
+      if (step is! Map || step['type'] != 'model_output') continue;
       final content = step['content'];
       if (content is! List) continue;
       final buffer = StringBuffer();
@@ -658,7 +464,6 @@ Instruksi:
     return lastModelOutput;
   }
 
-  /// Menghapus pembungkus ```json ... ``` apabila muncul.
   @visibleForTesting
   static String stripMarkdownJsonFence(String raw) {
     var trimmed = raw.trim();

@@ -1,12 +1,11 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'live_audio_bridge_stub.dart'
+    if (dart.library.js_interop) 'live_audio_bridge_web.dart' as web_audio;
 
 /// Bridge audio dupleks penuh (16 kHz PCM16 mic input + 24 kHz PCM16 speaker output)
-/// melalui channel native Android (`MainActivity.kt`).
-///
-/// Aman pada environment non-Android, Web, maupun unit test (otomatis non-aktif
-/// tanpa crash saat plugin channel belum tersedia).
+/// untuk Android (`MainActivity.kt`) dan Website (Web Audio API `live_audio_web.js`).
 class LiveAudioBridge {
   static const MethodChannel _methodChannel =
       MethodChannel('com.akubantu/live_audio');
@@ -22,8 +21,14 @@ class LiveAudioBridge {
     bool muted = false,
     required void Function(Uint8List pcm16Chunk) onMicData,
   }) async {
-    if (kIsWeb) return false;
     await stop();
+    if (kIsWeb) {
+      _isStarted = await web_audio.startWebLiveAudio(
+        muted: muted,
+        onMicData: onMicData,
+      );
+      return _isStarted;
+    }
 
     try {
       _micSubscription = _micEventChannel.receiveBroadcastStream().listen(
@@ -61,7 +66,11 @@ class LiveAudioBridge {
   }
 
   Future<void> setMuted(bool muted) async {
-    if (kIsWeb || !_isStarted) return;
+    if (!_isStarted) return;
+    if (kIsWeb) {
+      web_audio.setWebLiveAudioMuted(muted);
+      return;
+    }
     try {
       await _methodChannel.invokeMethod<bool>('setMuted', {'muted': muted});
     } on MissingPluginException {
@@ -72,7 +81,11 @@ class LiveAudioBridge {
   }
 
   Future<void> playPcmChunk(Uint8List pcm24kBytes) async {
-    if (kIsWeb || !_isStarted || pcm24kBytes.isEmpty) return;
+    if (!_isStarted || pcm24kBytes.isEmpty) return;
+    if (kIsWeb) {
+      web_audio.playWebLiveAudioPcm24k(pcm24kBytes);
+      return;
+    }
     try {
       await _methodChannel.invokeMethod<bool>(
         'playPcmChunk',
@@ -86,7 +99,11 @@ class LiveAudioBridge {
   }
 
   Future<void> clearPlayback() async {
-    if (kIsWeb || !_isStarted) return;
+    if (!_isStarted) return;
+    if (kIsWeb) {
+      web_audio.clearWebLiveAudioPlayback();
+      return;
+    }
     try {
       await _methodChannel.invokeMethod<bool>('clearPlayback');
     } on MissingPluginException {
@@ -103,14 +120,48 @@ class LiveAudioBridge {
 
     final wasStarted = _isStarted;
     _isStarted = false;
-    if (!kIsWeb && wasStarted) {
-      try {
-        await _methodChannel.invokeMethod<bool>('stopAudioSession');
-      } on MissingPluginException {
-        // Aman di desktop/test tanpa implementasi native audio.
-      } catch (_) {
-        // Abaikan error cleanup saat activity ditutup.
+    if (!wasStarted) return;
+
+    if (kIsWeb) {
+      web_audio.stopWebLiveAudio();
+      return;
+    }
+    try {
+      await _methodChannel.invokeMethod<bool>('stopAudioSession');
+    } on MissingPluginException {
+      // Aman di desktop/test tanpa implementasi native audio.
+    } catch (_) {
+      // Abaikan error cleanup saat activity ditutup.
+    }
+  }
+
+  /// Mengecilkan frame video (<= maxDim px) dan kompres JPEG untuk hemat bandwidth Live API.
+  static Future<Uint8List> compressFrame(
+    Uint8List bytes, {
+    int maxDim = 768,
+    int quality = 70,
+  }) async {
+    if (bytes.isEmpty) return bytes;
+    if (kIsWeb) {
+      return web_audio.compressWebImageFrame(
+        bytes,
+        maxDim: maxDim,
+        quality: quality / 100.0,
+      );
+    }
+    try {
+      final result = await _methodChannel.invokeMethod<Uint8List>(
+        'compressFrame',
+        {'bytes': bytes, 'maxDim': maxDim, 'quality': quality},
+      );
+      if (result != null && result.isNotEmpty) {
+        return result;
       }
+      return bytes;
+    } on MissingPluginException {
+      return bytes;
+    } catch (_) {
+      return bytes;
     }
   }
 }

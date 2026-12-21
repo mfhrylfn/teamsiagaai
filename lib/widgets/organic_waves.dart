@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/emergency_dialer.dart';
 import '../services/notification_service.dart';
 import '../theme/app_theme.dart';
+import 'app_feedback.dart';
 
 /// Clipper gelombang organik asimetris curam untuk bagian bawah header solid
 /// (mengacu pada kedua gambar referensi).
@@ -562,6 +563,7 @@ Future<void> showEmergencyCallSheet(
   String number = '112',
   String serviceLabel = 'Layanan Darurat',
   Color accentColor = AppColors.emergencyRed,
+  Future<void> Function()? onBeforeDial,
 }) async {
   await showModalBottomSheet<void>(
     context: context,
@@ -678,6 +680,11 @@ Future<void> showEmergencyCallSheet(
                   ),
                   onPressed: () async {
                     Navigator.of(ctx).pop();
+                    if (onBeforeDial != null) {
+                      try {
+                        await onBeforeDial();
+                      } catch (_) {}
+                    }
                     final opened = await EmergencyDialer.dial(number);
                     try {
                       await NotificationService().showNotification(
@@ -688,24 +695,13 @@ Future<void> showEmergencyCallSheet(
                       );
                     } catch (_) {}
                     if (!context.mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        backgroundColor: accentColor,
-                        content: Row(
-                          children: [
-                            const Icon(Icons.phone_forwarded_rounded,
-                                color: Colors.white, size: 20),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                opened
-                                    ? 'Membuka panggilan ke $serviceLabel $number...'
-                                    : 'Silakan hubungi $serviceLabel $number melalui aplikasi telepon Anda.',
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                    showAppSnackBar(
+                      context,
+                      opened
+                          ? 'Membuka panggilan ke $serviceLabel $number...'
+                          : 'Silakan hubungi $serviceLabel $number melalui aplikasi telepon Anda.',
+                      backgroundColor: accentColor,
+                      icon: Icons.phone_forwarded_rounded,
                     );
                   },
                   icon: const Icon(Icons.call_rounded, size: 22),

@@ -20,14 +20,16 @@ Aplikasi terhubung langsung secara real-time dengan Gemini API `v1beta` lintas p
 ## Build & Jalankan
 
 ```bash
-# Android APK
-flutter build apk --release --dart-define=GEMINI_API_KEY=AIza...
+# Android APK (mode BYOK — user memasukkan key di aplikasi)
+flutter build apk --release --target-platform android-arm64
 
-# Website
-flutter build web --release --dart-define=GEMINI_API_KEY=AIza...
+# Website via Cloudflare Worker Proxy (tanpa API key di klien)
+flutter build web --release --dart-define=GEMINI_API_BASE_URL=https://aku-bantu-gemini-proxy.<subdomain>.workers.dev
 ```
 
-Atau ketuk badge **24/7 SIAGA** di Beranda untuk menyimpan dan menguji API key langsung di perangkat/browser.
+Ketuk badge **24/7 SIAGA** di Beranda untuk memasukkan, menguji, atau menghapus API key di perangkat/browser.
+
+> **Catatan Keamanan Produksi:** Jangan pernah menyertakan API key permanen di bundle APK/Web publik. Untuk Web, gunakan `cloudflare/worker.js` sebagai proxy secret. Untuk produksi klien native yang terhubung langsung ke Live API, gunakan *ephemeral token* dari backend.
 
 ## Uji API Gemini langsung
 

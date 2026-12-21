@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 
 import '../models/first_aid_data.dart';
 import '../services/gemini_api_service.dart';
+import '../services/platform_bridge.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_feedback.dart';
 import '../widgets/gemini_settings_sheet.dart';
 import '../widgets/live_camera_view.dart';
 import '../widgets/organic_waves.dart';
@@ -62,19 +64,8 @@ class _MedicineOcrScreenState extends State<MedicineOcrScreen>
     super.dispose();
   }
 
-  void _showError(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: AppColors.emergencyRed,
-        content: Text(message),
-        action: SnackBarAction(
-          label: 'Atur Key',
-          textColor: Colors.white,
-          onPressed: () => showGeminiSettingsSheet(context),
-        ),
-      ),
-    );
-  }
+  void _showError(String message) =>
+      showGeminiErrorSnackBar(context, message);
 
   Future<void> _scanWithCamera() async {
     if (_isScanning || _isAnalyzingText) return;
@@ -92,6 +83,7 @@ class _MedicineOcrScreenState extends State<MedicineOcrScreen>
       try {
         imageBytes = await photo.readAsBytes();
       } catch (_) {}
+      await deleteLocalFileIfExists(photo.path);
     }
 
     final query = _searchController.text.trim();

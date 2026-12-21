@@ -4,13 +4,15 @@ import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 
 import '../services/gemini_api_service.dart';
+import '../services/platform_bridge.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_feedback.dart';
 import '../widgets/gemini_settings_sheet.dart';
 import '../widgets/live_camera_view.dart';
 import '../widgets/organic_waves.dart';
 import 'triage_result_screen.dart';
 
-/// Layar Analisis Luka / Kondisi dengan 2 mode real-time Gemini AI:
+/// Layar Analisis Luka / Kondisi dengan 2 mode real-time:
 /// - Tab 0: Kamera Langsung
 /// - Tab 1: Ketik Keluhan
 class ConditionAnalyzerScreen extends StatefulWidget {
@@ -54,24 +56,13 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
     super.dispose();
   }
 
-  void _showApiError(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: AppColors.emergencyRed,
-        content: Text(message),
-        action: SnackBarAction(
-          label: 'Atur Key',
-          textColor: Colors.white,
-          onPressed: () => showGeminiSettingsSheet(context),
-        ),
-      ),
-    );
-  }
+  void _showApiError(String message) =>
+      showGeminiErrorSnackBar(context, message);
 
   Future<void> _captureAndAnalyze() async {
     if (_isCapturing || _isAnalyzingText) return;
     if (!GeminiApiService.instance.isConfigured) {
-      _showApiError('Atur Gemini API Key dulu untuk analisis foto langsung.');
+      _showApiError('Belum berhasil analisis foto langsung, cek koneksi internet Anda');
       return;
     }
 
@@ -89,6 +80,7 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
 
     final text = _symptomController.text.trim();
     if ((imageBytes == null || imageBytes.isEmpty) && text.isEmpty) {
+      await deleteLocalFileIfExists(_capturedPath);
       setState(() => _isCapturing = false);
       _showApiError(
         'Kamera belum berhasil mengambil foto. Coba ulangi atau ketik keluhan di kolom catatan.',
@@ -109,7 +101,10 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
         mimeType: mimeType,
         capturedImagePath: _capturedPath,
       );
-      if (!mounted) return;
+      if (!mounted) {
+        await deleteLocalFileIfExists(_capturedPath);
+        return;
+      }
       setState(() => _isCapturing = false);
       Navigator.of(context).push(
         MaterialPageRoute(
@@ -117,13 +112,15 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
         ),
       );
     } on GeminiApiException catch (e) {
+      await deleteLocalFileIfExists(_capturedPath);
       if (!mounted) return;
       setState(() => _isCapturing = false);
       _showApiError(e.displayMessage);
     } catch (e) {
+      await deleteLocalFileIfExists(_capturedPath);
       if (!mounted) return;
       setState(() => _isCapturing = false);
-      _showApiError('Gagal menghubungi Gemini AI: $e');
+      _showApiError('Gagal menghubungi AI: $e');
     }
   }
 
@@ -131,18 +128,16 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
     if (_isAnalyzingText || _isCapturing) return;
     final text = _symptomController.text.trim();
     if (text.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          backgroundColor: AppColors.primaryBlue,
-          content: Text('Ketik kondisi atau keluhan terlebih dahulu.'),
-        ),
+      showAppSnackBar(
+        context,
+        'Ketik kondisi atau keluhan terlebih dahulu.',
       );
       return;
     }
 
     if (!GeminiApiService.instance.isConfigured) {
       _showApiError(
-        'Atur Gemini API Key dulu agar AI bisa menganalisis keluhan.',
+        'Belum berhasil meganalisis keluhan,cek koneksi internet Anda ',
       );
       return;
     }
@@ -167,7 +162,7 @@ class _ConditionAnalyzerScreenState extends State<ConditionAnalyzerScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _isAnalyzingText = false);
-      _showApiError('Gagal menghubungi Gemini AI: $e');
+      _showApiError('Gagal menghubungi AI: $e');
     }
   }
 

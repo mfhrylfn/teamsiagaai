@@ -1,9 +1,9 @@
-import 'package:flutter/foundation.dart';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'screens/home_screen.dart';
 import 'services/gemini_config_service.dart';
-import 'services/notification_service.dart';
+import 'services/platform_bridge.dart';
 import 'theme/app_theme.dart';
 
 void main() async {
@@ -16,13 +16,7 @@ void main() async {
     ),
   );
   await GeminiConfigService.instance.initialize();
-  if (!kIsWeb) {
-    try {
-      await NotificationService().initNotification();
-    } catch (_) {
-      // Aman di platform desktop/emulator tanpa dukungan notifikasi penuh
-    }
-  }
+  unawaited(cleanupTempImageFiles());
   runApp(const MyApp());
 }
 

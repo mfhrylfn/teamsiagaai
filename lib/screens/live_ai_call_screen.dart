@@ -10,7 +10,9 @@ import '../services/gemini_api_service.dart';
 import '../services/gemini_config_service.dart';
 import '../services/gemini_live_service.dart';
 import '../services/live_audio_bridge.dart';
+import '../services/platform_bridge.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_feedback.dart';
 import '../widgets/gemini_settings_sheet.dart';
 import '../widgets/live_camera_view.dart';
 import '../widgets/organic_waves.dart';
@@ -112,15 +114,26 @@ class _LiveAiCallScreenState extends State<LiveAiCallScreen> {
     try {
       final file = await _cameraKey.currentState?.takePicture();
       if (file != null) {
-        final bytes = await file.readAsBytes();
-        if (bytes.isNotEmpty) {
+        final rawBytes = await file.readAsBytes();
+        if (rawBytes.isNotEmpty) {
+          final bytes = await LiveAudioBridge.compressFrame(
+            rawBytes,
+            maxDim: 768,
+            quality: 70,
+          );
           final mimeType = GeminiApiService.detectImageMimeType(
             bytes,
             fallback: file.mimeType,
           );
+          final previousPath = _latestFramePath;
           _latestFrameBytes = bytes;
           _latestFramePath = file.path;
+          if (previousPath != null && previousPath != file.path) {
+            unawaited(deleteLocalFileIfExists(previousPath));
+          }
           _liveService.sendVideoFrame(bytes, mimeType: mimeType);
+        } else {
+          unawaited(deleteLocalFileIfExists(file.path));
         }
       }
     } catch (_) {
@@ -128,6 +141,8 @@ class _LiveAiCallScreenState extends State<LiveAiCallScreen> {
       _isCapturingFrame = false;
     }
   }
+
+  bool _handedFrameToResult = false;
 
   @override
   void dispose() {
@@ -139,6 +154,9 @@ class _LiveAiCallScreenState extends State<LiveAiCallScreen> {
     _promptController.dispose();
     _audioBridge.stop();
     _liveService.dispose();
+    if (!_handedFrameToResult) {
+      unawaited(deleteLocalFileIfExists(_latestFramePath));
+    }
     super.dispose();
   }
 
@@ -177,13 +195,10 @@ class _LiveAiCallScreenState extends State<LiveAiCallScreen> {
       _liveService.sendText(text);
     } else {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          backgroundColor: AppColors.deepBlue,
-          content: Text(
-            'Gemini Live belum terhubung. Atur API Key atau coba sambung ulang.',
-          ),
-        ),
+      showAppSnackBar(
+        context,
+        'Live belum terhubung. coba sambung ulang cek koneksi internet.',
+        backgroundColor: AppColors.deepBlue,
       );
     }
   }
@@ -202,10 +217,16 @@ class _LiveAiCallScreenState extends State<LiveAiCallScreen> {
       try {
         final file = await _cameraKey.currentState?.takePicture();
         if (file != null) {
-          final bytes = await file.readAsBytes();
-          if (bytes.isNotEmpty) {
-            _latestFrameBytes = bytes;
+          final rawBytes = await file.readAsBytes();
+          if (rawBytes.isNotEmpty) {
+            _latestFrameBytes = await LiveAudioBridge.compressFrame(
+              rawBytes,
+              maxDim: 768,
+              quality: 70,
+            );
             _latestFramePath = file.path;
+          } else {
+            unawaited(deleteLocalFileIfExists(file.path));
           }
         }
       } catch (_) {}
@@ -229,13 +250,10 @@ class _LiveAiCallScreenState extends State<LiveAiCallScreen> {
         (history.isEmpty && lastFrame == null)) {
       if (!mounted) return;
       Navigator.of(context).pop();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          backgroundColor: AppColors.deepBlue,
-          content: Text(
-            'Panggilan diakhiri. Belum ada percakapan AI untuk dirangkum.',
-          ),
-        ),
+      showAppSnackBar(
+        context,
+        'Panggilan diakhiri. Belum ada percakapan AI untuk dirangkum.',
+        backgroundColor: AppColors.deepBlue,
       );
       return;
     }
@@ -246,7 +264,11 @@ class _LiveAiCallScreenState extends State<LiveAiCallScreen> {
         latestFrameBytes: lastFrame,
         capturedImagePath: lastFramePath,
       );
-      if (!mounted) return;
+      if (!mounted) {
+        await deleteLocalFileIfExists(lastFramePath);
+        return;
+      }
+      _handedFrameToResult = true;
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(
           builder: (_) => TriageResultScreen(scenario: scenario),
@@ -255,20 +277,18 @@ class _LiveAiCallScreenState extends State<LiveAiCallScreen> {
     } on GeminiApiException catch (e) {
       if (!mounted) return;
       setState(() => _isEndingCall = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: AppColors.emergencyRed,
-          content: Text('Gagal menyusun ringkasan: ${e.displayMessage}'),
-        ),
+      showAppSnackBar(
+        context,
+        'Gagal menyusun ringkasan: ${e.displayMessage}',
+        backgroundColor: AppColors.emergencyRed,
       );
     } catch (e) {
       if (!mounted) return;
       setState(() => _isEndingCall = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: AppColors.emergencyRed,
-          content: Text('Gagal menyusun ringkasan: $e'),
-        ),
+      showAppSnackBar(
+        context,
+        'Gagal menyusun ringkasan: $e',
+        backgroundColor: AppColors.emergencyRed,
       );
     }
   }
@@ -358,9 +378,13 @@ class _LiveAiCallScreenState extends State<LiveAiCallScreen> {
                               child: Text(
                                 _isMuted
                                     ? 'MIKROFON BISU'
-                                    : (isLiveConnected
-                                          ? 'AI MENDENGARKAN...'
-                                          : 'MENGHUBUNGKAN...'),
+                                    : (_snapshot.connectionState ==
+                                              GeminiLiveConnectionState
+                                                  .reconnecting
+                                          ? 'MENYAMBUNG ULANG...'
+                                          : (isLiveConnected
+                                                ? 'AI MENDENGARKAN...'
+                                                : 'MENGHUBUNGKAN...')),
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
                                   fontSize: 11.5,
@@ -769,7 +793,15 @@ class _LiveAiCallScreenState extends State<LiveAiCallScreen> {
                         borderColor: AppColors.emergencyRed.withValues(
                           alpha: 0.65,
                         ),
-                        onTap: () => showEmergencyCallSheet(context),
+                        onTap: () => showEmergencyCallSheet(
+                          context,
+                          onBeforeDial: () async {
+                            if (!_isMuted) {
+                              _toggleMute();
+                            }
+                            await _audioBridge.clearPlayback();
+                          },
+                        ),
                       ),
                     ],
                   ),

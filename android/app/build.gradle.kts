@@ -1,27 +1,11 @@
-import java.util.Properties
-
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-val localProps = Properties().apply {
-    val localPropsFile = rootProject.file("local.properties")
-    if (localPropsFile.exists()) {
-        localPropsFile.inputStream().use { load(it) }
-    }
-}
-
-val geminiApiKey = (
-    project.findProperty("GEMINI_API_KEY")?.toString()
-        ?: localProps.getProperty("GEMINI_API_KEY")
-        ?: System.getenv("GEMINI_API_KEY")
-        ?: ""
-).trim().replace("\\", "\\\\").replace("\"", "\\\"")
-
 android {
-    namespace = "com.example.flutter_application_1"
+    namespace = "com.akubantu.app"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -32,7 +16,7 @@ android {
     }
 
     buildFeatures {
-        resValues = true
+        resValues = false
     }
 
     defaultConfig {
@@ -48,7 +32,6 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        resValue("string", "gemini_api_key", geminiApiKey)
     }
 
     dependencies {
@@ -57,8 +40,13 @@ android {
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            // Untuk Play Store, ganti ke signingConfig release dengan keystore Anda.
             signingConfig = signingConfigs.getByName("debug")
         }
     }

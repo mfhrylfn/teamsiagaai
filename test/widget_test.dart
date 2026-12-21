@@ -75,4 +75,30 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('TANPA INTERNET'), findsOneWidget);
   });
+
+  testWidgets(
+      'First launch shows privacy consent dialog and settings sheet masks saved key',
+      (WidgetTester tester) async {
+    GeminiConfigService.instance.resetForTest(
+      runtimeKey: 'AIzaTestSecret1234',
+      privacyAccepted: false,
+    );
+
+    await tester.pumpWidget(const MyApp());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.text('Privasi & Informasi Layanan'), findsOneWidget);
+    await tester.tap(find.text('Saya Mengerti & Setuju'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(GeminiConfigService.instance.hasAcceptedPrivacy, isTrue);
+
+    await tester.tap(find.text('24/7 SIAGA'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.textContaining('••••1234'), findsWidgets);
+    expect(find.text('AIzaTestSecret1234'), findsNothing);
+  });
 }

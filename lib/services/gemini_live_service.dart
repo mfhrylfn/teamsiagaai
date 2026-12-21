@@ -8,6 +8,7 @@ import 'gemini_config_service.dart';
 enum GeminiLiveConnectionState {
   idle,
   connecting,
+  reconnecting,
   connected,
   error,
   closed,
@@ -50,6 +51,7 @@ class GeminiLiveSnapshot {
 }
 
 typedef LiveWebSocketConnector = WebSocketChannel Function(Uri uri);
+typedef LiveReconnectDelay = Future<void> Function(Duration duration);
 
 /// Klien WebSocket untuk Gemini Live API (`gemini-4-live`) pada sesi panggilan darurat.
 ///
@@ -58,11 +60,16 @@ class GeminiLiveService {
   GeminiLiveService({
     GeminiConfigService? configService,
     LiveWebSocketConnector? webSocketConnector,
+    LiveReconnectDelay? reconnectDelay,
   })  : _config = configService ?? GeminiConfigService.instance,
-        _connector = webSocketConnector ?? WebSocketChannel.connect;
+        _connector = webSocketConnector ?? WebSocketChannel.connect,
+        _reconnectDelay = reconnectDelay ?? Future<void>.delayed;
+
+  static const int maxReconnectAttempts = 3;
 
   final GeminiConfigService _config;
   final LiveWebSocketConnector _connector;
+  final LiveReconnectDelay _reconnectDelay;
 
   final StreamController<GeminiLiveSnapshot> _stateController =
       StreamController<GeminiLiveSnapshot>.broadcast();
@@ -75,6 +82,11 @@ class GeminiLiveService {
   StreamSubscription<dynamic>? _wsSubscription;
   bool _setupCompleted = false;
   bool _isDisposed = false;
+  bool _manualDisconnect = false;
+  bool _isReconnecting = false;
+  int _reconnectAttempt = 0;
+  int _sessionGeneration = 0;
+  String? _resumptionHandle;
 
   final List<String> _transcriptHistory = [];
   String _currentAiTurn = '';
@@ -108,9 +120,10 @@ Prioritasmu:
 2. Jika melihat/mendengar tanda bahaya (nyeri dada, sesak napas berat, pingsan lama/tidak sadar, darah deras, tersedak total, luka bakar luas), arahkan segera telepon 112 sambil memandu langkah awal.
 3. Berikan 1 langkah konkret dulu, lalu konfirmasi kondisi korban.
 4. Ingatkan dengan wajar bahwa kamu membantu pertolongan awal, bukan pengganti tenaga medis profesional.
+5. Setiap kali menilai atau memperbarui tingkat kegawatan kondisi korban, panggil fungsi `report_triage` (`safe`, `caution`, atau `emergency`) dengan alasan singkat.
 ''';
 
-  Future<void> connect() async {
+  Future<void> connect({bool isReconnect = false}) async {
     if (_isDisposed) return;
 
     if (!_config.hasApiKey) {
@@ -126,15 +139,27 @@ Prioritasmu:
       return;
     }
 
-    await disconnect();
+    _manualDisconnect = false;
+    if (!isReconnect) {
+      _reconnectAttempt = 0;
+      _resumptionHandle = null;
+    }
+    final generation = ++_sessionGeneration;
+    await _closeSocketOnly();
+    if (_isDisposed || generation != _sessionGeneration) return;
+
     _setupCompleted = false;
     _currentAiTurn = '';
     _currentUserTurn = '';
 
     _emit(
       _snapshot.copyWith(
-        connectionState: GeminiLiveConnectionState.connecting,
-        aiCaption: 'Menghubungkan ke Gemini Live AI...',
+        connectionState: isReconnect
+            ? GeminiLiveConnectionState.reconnecting
+            : GeminiLiveConnectionState.connecting,
+        aiCaption: isReconnect
+            ? 'Menyambung ulang panggilan AI...'
+            : 'Menghubungkan ke Gemini Live AI...',
         errorMessage: null,
       ),
     );
@@ -143,7 +168,7 @@ Prioritasmu:
       final channel = _connector(_config.buildLiveWebSocketUri());
       _channel = channel;
       await channel.ready;
-      if (_isDisposed) {
+      if (_isDisposed || _manualDisconnect || generation != _sessionGeneration) {
         await channel.sink.close();
         return;
       }
@@ -151,52 +176,97 @@ Prioritasmu:
       _wsSubscription = channel.stream.listen(
         _handleServerEvent,
         onError: (Object error) {
-          if (_isDisposed) return;
+          if (_isDisposed || _manualDisconnect) return;
           _setupCompleted = false;
-          _emit(
-            _snapshot.copyWith(
-              connectionState: GeminiLiveConnectionState.error,
-              isAiSpeaking: false,
-              aiCaption: 'Koneksi panggilan AI terputus. Coba sambungkan ulang.',
-              errorMessage: 'Koneksi Gemini Live terputus: $error',
-            ),
+          _scheduleReconnect(
+            generation,
+            failureMessage: 'Koneksi Gemini Live terputus: $error',
           );
         },
         onDone: () {
-          if (_isDisposed) return;
+          if (_isDisposed || _manualDisconnect) return;
           _setupCompleted = false;
           if (_snapshot.connectionState != GeminiLiveConnectionState.closed &&
               _snapshot.connectionState != GeminiLiveConnectionState.error) {
-            _emit(
-              _snapshot.copyWith(
-                connectionState: GeminiLiveConnectionState.closed,
-                isAiSpeaking: false,
-              ),
+            _scheduleReconnect(
+              generation,
+              failureMessage: 'Koneksi Gemini Live berakhir.',
             );
           }
         },
       );
 
-      final setupMessage = buildSetupPayload();
+      final setupMessage = buildSetupPayload(
+        resumptionHandle: _resumptionHandle,
+      );
       channel.sink.add(jsonEncode(setupMessage));
     } catch (e) {
-      if (_isDisposed) return;
+      if (_isDisposed || _manualDisconnect) return;
       _setupCompleted = false;
+      _scheduleReconnect(
+        generation,
+        failureMessage: 'Gagal menyambung ke Gemini Live: $e',
+      );
+    }
+  }
+
+  Future<void> _scheduleReconnect(
+    int generation, {
+    required String failureMessage,
+  }) async {
+    if (_isDisposed ||
+        _manualDisconnect ||
+        _isReconnecting ||
+        generation != _sessionGeneration) {
+      return;
+    }
+
+    if (_reconnectAttempt >= maxReconnectAttempts) {
       _emit(
         _snapshot.copyWith(
           connectionState: GeminiLiveConnectionState.error,
           isAiSpeaking: false,
           aiCaption:
-              'Tidak dapat tersambung ke Gemini Live. Periksa koneksi internet dan API Key Anda.',
-          errorMessage: 'Gagal menyambung ke Gemini Live: $e',
+              'Koneksi panggilan AI terputus. Coba sambungkan ulang.',
+          errorMessage: failureMessage,
         ),
       );
+      return;
+    }
+
+    _isReconnecting = true;
+    final attempt = _reconnectAttempt;
+    _reconnectAttempt++;
+    final backoff = Duration(seconds: 1 << attempt); // 1s, 2s, 4s
+
+    _emit(
+      _snapshot.copyWith(
+        connectionState: GeminiLiveConnectionState.reconnecting,
+        isAiSpeaking: false,
+        aiCaption:
+            'Menyambung ulang sesi AI ($_reconnectAttempt/$maxReconnectAttempts)...',
+        errorMessage: null,
+      ),
+    );
+
+    try {
+      await _reconnectDelay(backoff);
+      if (_isDisposed ||
+          _manualDisconnect ||
+          generation != _sessionGeneration) {
+        return;
+      }
+      _isReconnecting = false;
+      await connect(isReconnect: true);
+    } finally {
+      _isReconnecting = false;
     }
   }
 
   /// Menyusun payload `BidiGenerateContentSetup` sesuai spesifikasi Live API v1beta.
   @visibleForTesting
-  static Map<String, dynamic> buildSetupPayload() {
+  static Map<String, dynamic> buildSetupPayload({String? resumptionHandle}) {
+    final cleanHandle = resumptionHandle?.trim() ?? '';
     return {
       'setup': {
         'model': 'models/${GeminiConfigService.liveModel}',
@@ -215,6 +285,39 @@ Prioritasmu:
             {'text': _liveSystemInstruction},
           ],
         },
+        'contextWindowCompression': {
+          'slidingWindow': <String, dynamic>{},
+        },
+        'sessionResumption': cleanHandle.isNotEmpty
+            ? {'handle': cleanHandle}
+            : <String, dynamic>{},
+        'tools': [
+          {
+            'functionDeclarations': [
+              {
+                'name': 'report_triage',
+                'description':
+                    'Laporkan tingkat kegawatan korban saat ini berdasarkan suara dan kamera.',
+                'parameters': {
+                  'type': 'OBJECT',
+                  'properties': {
+                    'level': {
+                      'type': 'STRING',
+                      'enum': ['safe', 'caution', 'emergency'],
+                      'description':
+                          'safe=aman dirawat, caution=waspada, emergency=darurat 112',
+                    },
+                    'reason': {
+                      'type': 'STRING',
+                      'description': 'Alasan singkat penilaian triase.',
+                    },
+                  },
+                  'required': ['level'],
+                },
+              },
+            ],
+          },
+        ],
         'inputAudioTranscription': <String, dynamic>{},
         'outputAudioTranscription': <String, dynamic>{},
       },
@@ -296,16 +399,31 @@ Prioritasmu:
     if (msg == null) return;
 
     if (msg.containsKey('setupComplete')) {
+      final wasReconnect =
+          _snapshot.connectionState == GeminiLiveConnectionState.reconnecting;
       _setupCompleted = true;
+      _reconnectAttempt = 0;
       _emit(
         _snapshot.copyWith(
           connectionState: GeminiLiveConnectionState.connected,
-          aiCaption:
-              'Aku Bantu AI sudah terhubung. Ceritakan keadaannya atau arahkan kamera ke area luka.',
+          aiCaption: wasReconnect
+              ? (_snapshot.aiCaption.startsWith('Menyambung ulang')
+                  ? 'Sesi AI tersambung kembali. Silakan lanjutkan.'
+                  : _snapshot.aiCaption)
+              : 'Aku Bantu AI sudah terhubung. Ceritakan keadaannya atau arahkan kamera ke area luka.',
           errorMessage: null,
         ),
       );
       return;
+    }
+
+    final resumptionUpdate = msg['sessionResumptionUpdate'];
+    if (resumptionUpdate is Map) {
+      final resumable = resumptionUpdate['resumable'] == true;
+      final newHandle = resumptionUpdate['newHandle']?.toString().trim();
+      if (resumable && newHandle != null && newHandle.isNotEmpty) {
+        _resumptionHandle = newHandle;
+      }
     }
 
     final errorObj = msg['error'];
@@ -324,12 +442,17 @@ Prioritasmu:
     }
 
     if (msg.containsKey('goAway')) {
-      _emit(
-        _snapshot.copyWith(
-          aiCaption:
-              '${_snapshot.aiCaption}\n(Sesi akan segera disegarkan oleh server.)',
-        ),
+      _setupCompleted = false;
+      _scheduleReconnect(
+        _sessionGeneration,
+        failureMessage: 'Sesi Live berakhir (goAway).',
       );
+      return;
+    }
+
+    final toolCall = msg['toolCall'];
+    if (toolCall is Map && toolCall['functionCalls'] is List) {
+      _handleToolCalls(toolCall['functionCalls'] as List);
       return;
     }
 
@@ -424,22 +547,81 @@ Prioritasmu:
     _currentAiTurn = '';
   }
 
+  void _handleToolCalls(List calls) {
+    final responses = <Map<String, dynamic>>[];
+    TriageLevel? updatedTriage;
+
+    for (final call in calls) {
+      if (call is! Map) continue;
+      final name = call['name']?.toString();
+      final id = call['id']?.toString() ?? '';
+      if (name == 'report_triage') {
+        final args = call['args'];
+        final levelRaw =
+            args is Map ? args['level']?.toString().toLowerCase().trim() : null;
+        updatedTriage = switch (levelRaw) {
+          'safe' => TriageLevel.safe,
+          'caution' => TriageLevel.caution,
+          'emergency' => TriageLevel.emergency,
+          _ => updatedTriage,
+        };
+        responses.add({
+          if (id.isNotEmpty) 'id': id,
+          'name': 'report_triage',
+          'response': {'ok': true, 'level': levelRaw ?? 'unknown'},
+        });
+      }
+    }
+
+    if (responses.isNotEmpty) {
+      _sendJson({
+        'toolResponse': {'functionResponses': responses},
+      });
+    }
+    if (updatedTriage != null) {
+      _emit(_snapshot.copyWith(detectedTriage: updatedTriage));
+    }
+  }
+
+  static final RegExp _conditionalLeadRegex = RegExp(
+    r'\b(?:kalau|jika|bila|apabila|seandainya)\b',
+    caseSensitive: false,
+  );
+
+  static bool _hasUnconditionalKeyword(String lower, List<String> keywords) {
+    for (final kw in keywords) {
+      final idx = lower.indexOf(kw);
+      if (idx == -1) continue;
+      final prefixStart = idx >= 36 ? idx - 36 : 0;
+      final prefix = lower.substring(prefixStart, idx);
+      if (_conditionalLeadRegex.hasMatch(prefix)) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
   static TriageLevel? _inferTriageFromText(String text) {
     final lower = text.toLowerCase();
-    if (lower.contains('112') ||
-        lower.contains('darurat') ||
-        lower.contains('tidak bernapas') ||
-        lower.contains('tidak sadar') ||
-        lower.contains('nyeri dada') ||
-        lower.contains('sesak berat') ||
-        lower.contains('perdarahan')) {
+    if (_hasUnconditionalKeyword(lower, const [
+      '112',
+      'darurat',
+      'tidak bernapas',
+      'tidak sadar',
+      'nyeri dada',
+      'sesak berat',
+      'perdarahan',
+    ])) {
       return TriageLevel.emergency;
     }
-    if (lower.contains('waspada') ||
-        lower.contains('lepuh') ||
-        lower.contains('pantau') ||
-        lower.contains('luka bakar') ||
-        lower.contains('klinik')) {
+    if (_hasUnconditionalKeyword(lower, const [
+      'waspada',
+      'lepuh',
+      'pantau',
+      'luka bakar',
+      'klinik',
+    ])) {
       return TriageLevel.caution;
     }
     return null;
@@ -452,7 +634,7 @@ Prioritasmu:
     }
   }
 
-  Future<void> disconnect() async {
+  Future<void> _closeSocketOnly() async {
     _flushUserTurn();
     _flushAiTurn();
     _setupCompleted = false;
@@ -468,6 +650,12 @@ Prioritasmu:
         await channel.sink.close();
       } catch (_) {}
     }
+  }
+
+  Future<void> disconnect() async {
+    _manualDisconnect = true;
+    _sessionGeneration++;
+    await _closeSocketOnly();
 
     if (!_isDisposed &&
         _snapshot.connectionState != GeminiLiveConnectionState.error) {

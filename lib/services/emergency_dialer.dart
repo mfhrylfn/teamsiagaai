@@ -1,7 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'emergency_dialer_stub.dart'
-    if (dart.library.js_interop) 'emergency_dialer_web.dart' as web_dialer;
+import 'platform_bridge.dart' as bridge;
 
 class EmergencyDialer {
   EmergencyDialer._();
@@ -13,7 +12,7 @@ class EmergencyDialer {
     final cleaned = number.trim();
     if (cleaned.isEmpty) return false;
     if (kIsWeb) {
-      return web_dialer.openPlatformDialer(cleaned);
+      return bridge.openWebDialer(cleaned);
     }
     try {
       final launched = await _channel.invokeMethod<bool>(

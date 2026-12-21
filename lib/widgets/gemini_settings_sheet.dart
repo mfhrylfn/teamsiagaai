@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import '../services/gemini_api_service.dart';
 import '../services/gemini_config_service.dart';
 import '../theme/app_theme.dart';
+import 'app_feedback.dart';
+import 'privacy_consent_sheet.dart';
 
 /// Bottom sheet untuk mengatur dan menguji API Key Gemini pada perangkat.
 Future<void> showGeminiSettingsSheet(BuildContext context) async {
@@ -30,9 +32,8 @@ class _GeminiSettingsSheetState extends State<_GeminiSettingsSheet> {
   @override
   void initState() {
     super.initState();
-    _keyController = TextEditingController(
-      text: GeminiConfigService.instance.apiKey,
-    );
+    // Jangan prefill field dengan key tersimpan agar tidak terbaca lewat tombol mata.
+    _keyController = TextEditingController();
   }
 
   @override
@@ -43,7 +44,8 @@ class _GeminiSettingsSheetState extends State<_GeminiSettingsSheet> {
 
   Future<void> _verifyAndSave() async {
     final candidate = _keyController.text.trim();
-    if (candidate.isEmpty) {
+    final isUsingProxy = GeminiConfigService.instance.isUsingProxy;
+    if (candidate.isEmpty && !isUsingProxy) {
       setState(() {
         _statusMessage = 'Masukkan Gemini API Key terlebih dahulu.';
         _statusIsError = true;
@@ -64,7 +66,7 @@ class _GeminiSettingsSheetState extends State<_GeminiSettingsSheet> {
       setState(() {
         _isVerifying = false;
         _statusMessage =
-            'Terhubung ke ${GeminiConfigService.fastModel}, ${GeminiConfigService.accurateModel}, & ${GeminiConfigService.liveModel}.';
+            'API Key valid. Terhubung ke Gemini API (${GeminiConfigService.fastModel}).';
         _statusIsError = false;
       });
     } on GeminiApiException catch (e) {
@@ -89,16 +91,13 @@ class _GeminiSettingsSheetState extends State<_GeminiSettingsSheet> {
     await GeminiConfigService.instance.saveApiKey(candidate);
     if (!mounted) return;
     Navigator.of(context).pop();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor:
-            candidate.isEmpty ? AppColors.secondaryText : AppColors.primaryBlue,
-        content: Text(
-          candidate.isEmpty
-              ? 'API Key dihapus.'
-              : 'Gemini API Key berhasil disimpan.',
-        ),
-      ),
+    showAppSnackBar(
+      context,
+      candidate.isEmpty
+          ? 'API Key dihapus.'
+          : 'Gemini API Key berhasil disimpan.',
+      backgroundColor:
+          candidate.isEmpty ? AppColors.secondaryText : AppColors.primaryBlue,
     );
   }
 
@@ -165,7 +164,11 @@ class _GeminiSettingsSheetState extends State<_GeminiSettingsSheet> {
                             ),
                           ),
                           Text(
-                            'Status: ${config.hasApiKey ? "Aktif (${config.keySourceLabel})" : "Belum diatur"}',
+                            config.hasApiKey
+                                ? (config.maskedApiKey.isNotEmpty
+                                      ? 'Status: Aktif (${config.maskedApiKey} • ${config.keySourceLabel})'
+                                      : 'Status: Aktif (${config.keySourceLabel})')
+                                : 'Status: Belum diatur',
                             style: TextStyle(
                               fontSize: 12.2,
                               fontWeight: FontWeight.w700,
@@ -190,7 +193,7 @@ class _GeminiSettingsSheetState extends State<_GeminiSettingsSheet> {
                     ),
                   ),
                   child: const Text(
-                    'Model cepat (${GeminiConfigService.fastModel}) untuk triase awal, model akurat (${GeminiConfigService.accurateModel}) untuk OCR Obat & Ringkasan Pasca-Live, serta ${GeminiConfigService.liveModel} untuk Panggilan Darurat Live.',
+                    'Model utama ${GeminiConfigService.fastModel} untuk triase, OCR Obat & Ringkasan (cadangan otomatis ${GeminiConfigService.accurateModel}), serta ${GeminiConfigService.liveModel} untuk Panggilan Darurat Live.',
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w600,
@@ -200,9 +203,11 @@ class _GeminiSettingsSheetState extends State<_GeminiSettingsSheet> {
                   ),
                 ),
                 const SizedBox(height: 14),
-                const Text(
-                  'Gemini API Key',
-                  style: TextStyle(
+                Text(
+                  config.maskedApiKey.isNotEmpty
+                      ? 'Ganti Gemini API Key (tersimpan: ${config.maskedApiKey})'
+                      : 'Gemini API Key',
+                  style: const TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w800,
                     color: AppColors.primaryBlueDark,
@@ -362,6 +367,22 @@ class _GeminiSettingsSheetState extends State<_GeminiSettingsSheet> {
                     ),
                   ),
                 ],
+                TextButton.icon(
+                  onPressed: () => showPrivacyConsentDialog(context),
+                  icon: const Icon(
+                    Icons.privacy_tip_outlined,
+                    size: 16,
+                    color: AppColors.secondaryText,
+                  ),
+                  label: const Text(
+                    'Privasi & Info Penggunaan Data',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.secondaryText,
+                    ),
+                  ),
+                ),
               ],
             ),
           ),

@@ -1,0 +1,10 @@
+name = "aku-bantu-gemini-proxy"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# Ganti "*" dengan URL Cloudflare Pages Anda setelah deploy (mis. "https://akubantu.pages.dev")
+ALLOWED_ORIGIN = "*"
+
+# Set API key sebagai secret (JANGAN taruh di file ini):
+# npx wrangler secret put GEMINI_API_KEY

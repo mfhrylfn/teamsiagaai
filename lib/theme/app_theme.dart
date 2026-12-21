@@ -58,16 +58,6 @@ class AppColors {
     ],
   );
 
-  static const LinearGradient heroButtonGradient = LinearGradient(
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-    colors: [
-      softBlue,
-      cyanBlue,
-      deepBlue,
-    ],
-  );
-
   static const LinearGradient emergencyGradient = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
@@ -84,10 +74,7 @@ class AppSpacing {
 
   static const double minTouchTarget = 56.0;
   static const double radiusCard = 24.0;
-  static const double radiusHeroCard = 28.0;
-  static const double radiusSecondary = 18.0;
   static const double radiusButton = 16.0;
-  static const double radiusPill = 9999.0;
   static const double screenPadding = 20.0;
 
   /// Sudut kartu asimetris condong kiri-atas & kanan-bawah (ala gambar referensi)
@@ -238,6 +225,32 @@ ThemeData buildAppTheme() {
       ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
+      ),
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: AppColors.skyMist,
+      hintStyle: TextStyle(
+        fontSize: 13.5,
+        fontWeight: FontWeight.w400,
+        color: AppColors.cyanBlue.withValues(alpha: 0.58),
+      ),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      border: OutlineInputBorder(
+        borderRadius: AppSpacing.asymA,
+        borderSide: BorderSide(
+          color: AppColors.cyanBlue.withValues(alpha: 0.35),
+        ),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: AppSpacing.asymA,
+        borderSide: BorderSide(
+          color: AppColors.cyanBlue.withValues(alpha: 0.30),
+        ),
+      ),
+      focusedBorder: const OutlineInputBorder(
+        borderRadius: AppSpacing.asymA,
+        borderSide: BorderSide(color: AppColors.cyanBlue, width: 1.8),
       ),
     ),
   );

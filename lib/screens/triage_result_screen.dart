@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/first_aid_data.dart';
 import '../services/notification_service.dart';
+import '../services/platform_bridge.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_feedback.dart';
 import '../widgets/captured_image_preview.dart';
 import '../widgets/organic_waves.dart';
 
@@ -21,6 +24,12 @@ class TriageResultScreen extends StatefulWidget {
 class _TriageResultScreenState extends State<TriageResultScreen> {
   final Set<int> _completedSteps = {};
 
+  @override
+  void dispose() {
+    unawaited(deleteLocalFileIfExists(widget.scenario.capturedImagePath));
+    super.dispose();
+  }
+
   Future<void> _copySummary() async {
     await Clipboard.setData(
       ClipboardData(text: widget.scenario.toClipboardSummary()),
@@ -33,16 +42,11 @@ class _TriageResultScreenState extends State<TriageResultScreen> {
       );
     } catch (_) {}
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Row(
-          children: [
-            Icon(Icons.check_circle_rounded, color: Color(0xFF4ADE80), size: 20),
-            SizedBox(width: 10),
-            Expanded(child: Text('Ringkasan berhasil disalin ke papan klip.')),
-          ],
-        ),
-      ),
+    showAppSnackBar(
+      context,
+      'Ringkasan berhasil disalin ke papan klip.',
+      backgroundColor: AppColors.primaryText,
+      icon: Icons.check_circle_rounded,
     );
   }
 

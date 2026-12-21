@@ -1,24 +1,24 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 class NotificationService {
+  NotificationService._();
+  static final NotificationService _instance = NotificationService._();
+  factory NotificationService() => _instance;
+
   final FlutterLocalNotificationsPlugin notificationsPlugin =
       FlutterLocalNotificationsPlugin();
+  bool _initialized = false;
 
   Future<void> initNotification() async {
+    if (_initialized || kIsWeb) return;
+    _initialized = true;
     const AndroidInitializationSettings initializationSettingsAndroid =
         AndroidInitializationSettings('logo');
-
-    const DarwinInitializationSettings initializationSettingsIOS =
-        DarwinInitializationSettings(
-          requestAlertPermission: true,
-          requestBadgePermission: true,
-          requestSoundPermission: true,
-        );
 
     const InitializationSettings initializationSettings =
         InitializationSettings(
           android: initializationSettingsAndroid,
-          iOS: initializationSettingsIOS,
         );
 
     await notificationsPlugin.initialize(
@@ -31,12 +31,6 @@ class NotificationService {
           AndroidFlutterLocalNotificationsPlugin
         >()
         ?.requestNotificationsPermission();
-
-    await notificationsPlugin
-        .resolvePlatformSpecificImplementation<
-          IOSFlutterLocalNotificationsPlugin
-        >()
-        ?.requestPermissions(alert: true, badge: true, sound: true);
   }
 
   NotificationDetails notificationDetails() {
@@ -47,7 +41,6 @@ class NotificationService {
         importance: Importance.max,
         priority: Priority.high,
       ),
-      iOS: DarwinNotificationDetails(),
     );
   }
 
@@ -56,6 +49,8 @@ class NotificationService {
     String? title,
     String? body,
   }) async {
+    if (kIsWeb) return;
+    await initNotification();
     await notificationsPlugin.show(
       id,
       title,

@@ -569,8 +569,19 @@ void main() {
         body['generationConfig']['speechConfig']['voiceConfig']['prebuiltVoiceConfig']['voiceName'],
         'Kore',
       );
+      expect(body['contextWindowCompression'], contains('slidingWindow'));
+      expect(body['sessionResumption'], isA<Map>());
+      expect(body['tools'], isNotEmpty);
       expect(body.containsKey('inputAudioTranscription'), isTrue);
       expect(body.containsKey('outputAudioTranscription'), isTrue);
+
+      final resumed = GeminiLiveService.buildSetupPayload(
+        resumptionHandle: 'handle-xyz-123',
+      );
+      expect(
+        resumed['setup']['sessionResumption']['handle'],
+        'handle-xyz-123',
+      );
     });
 
     test(
@@ -673,6 +684,115 @@ void main() {
 
         await audioSub.cancel();
         await intSub.cancel();
+        await live.dispose();
+        await fakeChannel.dispose();
+      },
+    );
+
+    test(
+      'auto-reconnects on goAway using sessionResumption handle and preserves transcript',
+      () async {
+        GeminiConfigService.instance.resetForTest(runtimeKey: 'live-key');
+        final channels = <_FakeWebSocketChannel>[];
+
+        final live = GeminiLiveService(
+          configService: GeminiConfigService.instance,
+          reconnectDelay: (_) async {},
+          webSocketConnector: (_) {
+            final ch = _FakeWebSocketChannel()..attachRecorder();
+            channels.add(ch);
+            return ch;
+          },
+        );
+
+        await live.connect();
+        expect(channels.length, 1);
+
+        channels[0].incoming.add(jsonEncode({'setupComplete': {}}));
+        channels[0].incoming.add(
+          jsonEncode({
+            'sessionResumptionUpdate': {
+              'resumable': true,
+              'newHandle': 'resume-token-42',
+            },
+          }),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        live.sendText('Luka bakar ringan di jari.');
+        channels[0].incoming.add(jsonEncode({'goAway': {}}));
+        await Future<void>.delayed(Duration.zero);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(channels.length, 2);
+        final secondSetup =
+            jsonDecode(channels[1].sentMessages.first) as Map<String, dynamic>;
+        expect(
+          secondSetup['setup']['sessionResumption']['handle'],
+          'resume-token-42',
+        );
+        expect(live.transcriptHistory, contains('Penolong: Luka bakar ringan di jari.'));
+
+        channels[1].incoming.add(jsonEncode({'setupComplete': {}}));
+        await Future<void>.delayed(Duration.zero);
+        expect(live.isConnected, isTrue);
+
+        await live.dispose();
+        for (final ch in channels) {
+          await ch.dispose();
+        }
+      },
+    );
+
+    test(
+      'updates triage via report_triage tool call and ignores conditional 112 phrasing',
+      () async {
+        GeminiConfigService.instance.resetForTest(runtimeKey: 'live-key');
+        final fakeChannel = _FakeWebSocketChannel()..attachRecorder();
+        final live = GeminiLiveService(
+          configService: GeminiConfigService.instance,
+          webSocketConnector: (_) => fakeChannel,
+        );
+
+        await live.connect();
+        fakeChannel.incoming.add(jsonEncode({'setupComplete': {}}));
+        await Future<void>.delayed(Duration.zero);
+
+        // Kalimat bersyarat tidak boleh memicu badge Darurat.
+        fakeChannel.incoming.add(
+          jsonEncode({
+            'serverContent': {
+              'outputTranscription': {
+                'text': 'Kompres dingin dulu; kalau memburuk baru hubungi 112.',
+              },
+              'turnComplete': true,
+            },
+          }),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(live.currentSnapshot.detectedTriage, isNull);
+
+        // Pemanggilan tool report_triage harus memperbarui badge triase.
+        fakeChannel.incoming.add(
+          jsonEncode({
+            'toolCall': {
+              'functionCalls': [
+                {
+                  'id': 'call-1',
+                  'name': 'report_triage',
+                  'args': {'level': 'caution', 'reason': 'Lepuh kecil'},
+                },
+              ],
+            },
+          }),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(live.currentSnapshot.detectedTriage, TriageLevel.caution);
+        expect(
+          jsonDecode(fakeChannel.sentMessages.last),
+          contains('toolResponse'),
+        );
+
         await live.dispose();
         await fakeChannel.dispose();
       },

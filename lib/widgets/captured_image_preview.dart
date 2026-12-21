@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
-import 'captured_image_preview_stub.dart'
-    if (dart.library.io) 'captured_image_preview_io.dart' as impl;
+import '../services/platform_bridge.dart' as bridge;
 
 /// Menampilkan thumbnail gambar hasil jepretan kamera secara aman lintas platform.
 class CapturedImagePreview extends StatelessWidget {
@@ -15,7 +14,7 @@ class CapturedImagePreview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final child = impl.buildCapturedFileImage(imagePath);
+    final child = bridge.buildLocalFileImage(imagePath);
     if (child == null) return const SizedBox.shrink();
     return ClipRRect(
       borderRadius: BorderRadius.circular(16),
