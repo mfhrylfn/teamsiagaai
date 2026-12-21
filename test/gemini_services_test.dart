@@ -448,13 +448,65 @@ void main() {
     );
 
     test(
+      'medicine retries the fast model when fallback times out',
+      () async {
+        GeminiConfigService.instance.resetForTest(runtimeKey: 'test-api-key');
+        final requests = <Map<String, dynamic>>[];
+        final mockClient = MockClient((request) async {
+          requests.add(jsonDecode(request.body) as Map<String, dynamic>);
+          if (requests.length == 1) {
+            return http.Response(
+              jsonEncode({
+                'error': {'message': 'High demand'},
+              }),
+              503,
+            );
+          }
+          if (requests.length == 2) {
+            throw TimeoutException('Request timed out');
+          }
+          return http.Response(
+            jsonEncode({
+              'status': 'completed',
+              'steps': [
+                {
+                  'type': 'model_output',
+                  'content': [
+                    {
+                      'type': 'text',
+                      'text': jsonEncode({
+                        'name': 'Obat contoh',
+                        'drug_class': 'perlu_verifikasi',
+                      }),
+                    },
+                  ],
+                },
+              ],
+            }),
+            200,
+          );
+        });
+        final service = GeminiApiService(httpClient: mockClient);
+
+        final medicine = await service.analyzeMedicine(query: 'Obat contoh');
+
+        expect(requests.map((request) => request['model']), [
+          GeminiConfigService.fastModel,
+          GeminiConfigService.accurateModel,
+          GeminiConfigService.fastModel,
+        ]);
+        expect(medicine.name, 'Obat contoh');
+      },
+    );
+
+    test(
       'summary retries without image when both models are unavailable',
       () async {
         GeminiConfigService.instance.resetForTest(runtimeKey: 'test-api-key');
         final requests = <Map<String, dynamic>>[];
         final mockClient = MockClient((request) async {
           requests.add(jsonDecode(request.body) as Map<String, dynamic>);
-          if (requests.length <= 2) {
+          if (requests.length <= 3) {
             return http.Response(
               jsonEncode({
                 'error': {'message': 'High demand'},
@@ -493,9 +545,67 @@ void main() {
           GeminiConfigService.fastModel,
           GeminiConfigService.accurateModel,
           GeminiConfigService.fastModel,
+          GeminiConfigService.fastModel,
         ]);
         expect(requests[0]['input'], hasLength(2));
-        expect(requests[2]['input'], hasLength(1));
+        expect(requests[3]['input'], hasLength(1));
+        expect(result.summary, contains('tanpa foto terakhir'));
+      },
+    );
+
+    test(
+      'summary retries without image when fallback model times out',
+      () async {
+        GeminiConfigService.instance.resetForTest(runtimeKey: 'test-api-key');
+        final requests = <Map<String, dynamic>>[];
+        final mockClient = MockClient((request) async {
+          requests.add(jsonDecode(request.body) as Map<String, dynamic>);
+          if (requests.length == 1 || requests.length == 3) {
+            return http.Response(
+              jsonEncode({
+                'error': {'message': 'High demand'},
+              }),
+              503,
+            );
+          }
+          if (requests.length == 2) {
+            throw TimeoutException('Request timed out');
+          }
+          return http.Response(
+            jsonEncode({
+              'status': 'completed',
+              'steps': [
+                {
+                  'type': 'model_output',
+                  'content': [
+                    {
+                      'type': 'text',
+                      'text': jsonEncode({
+                        'title': 'Ringkasan contoh',
+                        'summary': 'Ringkasan dari transkrip.',
+                      }),
+                    },
+                  ],
+                },
+              ],
+            }),
+            200,
+          );
+        });
+        final service = GeminiApiService(httpClient: mockClient);
+        final result = await service.summarizeLiveCall(
+          transcriptTurns: const ['Penolong: Keluhan contoh.'],
+          latestFrameBytes: Uint8List.fromList([0xFF, 0xD8, 0xFF]),
+        );
+
+        expect(requests.map((request) => request['model']), [
+          GeminiConfigService.fastModel,
+          GeminiConfigService.accurateModel,
+          GeminiConfigService.fastModel,
+          GeminiConfigService.fastModel,
+        ]);
+        expect(requests[0]['input'], hasLength(2));
+        expect(requests[3]['input'], hasLength(1));
         expect(result.summary, contains('tanpa foto terakhir'));
       },
     );

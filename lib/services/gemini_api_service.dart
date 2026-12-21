@@ -303,10 +303,21 @@ Instruksi:
       if (_isFallbackEligible(e) &&
           fallbackModel != null &&
           fallbackModel != model) {
-        payload = await _postInteraction(
-          apiKey: _config.apiKey,
-          body: buildRequestBody(fallbackModel),
-        );
+        try {
+          payload = await _postInteraction(
+            apiKey: _config.apiKey,
+            body: buildRequestBody(fallbackModel),
+          );
+        } on GeminiApiException catch (fallbackError) {
+          if (_isFallbackEligible(fallbackError)) {
+            payload = await _postInteraction(
+              apiKey: _config.apiKey,
+              body: buildRequestBody(model),
+            );
+          } else {
+            rethrow;
+          }
+        }
       } else {
         rethrow;
       }
@@ -338,7 +349,11 @@ Instruksi:
         (e.statusCode != null && e.statusCode! >= 500) ||
         lower.contains('high demand') ||
         lower.contains('unavailable') ||
-        lower.contains('not found');
+        lower.contains('not found') ||
+        (e.statusCode == null &&
+            (lower.contains('timeout') ||
+                lower.contains('timed out') ||
+                lower.contains('connection reset')));
   }
 
   /// Mendeteksi MIME type gambar dari header bytes (JPEG/PNG/WebP).

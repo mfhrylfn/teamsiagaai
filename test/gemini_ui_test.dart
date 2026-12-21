@@ -160,10 +160,15 @@ void main() {
       await tester.enterText(find.byType(TextField).last, 'AIzaMockKey999');
       await tester.tap(find.text('Uji & Simpan'));
       await tester.pump();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 20)),
-      );
-      await tester.pump();
+      for (var i = 0; i < 5; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+        if (find.textContaining('Terhubung ke').evaluate().isNotEmpty) {
+          break;
+        }
+      }
       await tester.pump(const Duration(milliseconds: 300));
       expect(GeminiConfigService.instance.hasApiKey, isTrue);
       expect(find.textContaining('Terhubung ke'), findsOneWidget);

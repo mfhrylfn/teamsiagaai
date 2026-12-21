@@ -28,12 +28,37 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
+    // 0. Health check aman (tanpa membocorkan secret)
+    if (url.pathname === '/health') {
+      return new Response(
+        JSON.stringify({
+          status: 'ok',
+          service: 'aku-bantu-gemini-proxy',
+          configured: Boolean((env.GEMINI_API_KEY || '').trim()),
+        }),
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            ...corsHeaders(request, env),
+          },
+        },
+      );
+    }
+
     // 1. Handle CORS preflight dari Flutter Web
     if (request.method === 'OPTIONS') {
       return new Response(null, {
         status: 204,
         headers: corsHeaders(request, env),
       });
+    }
+
+    // Layani static assets Cloudflare Pages untuk rute non-API terlebih dahulu
+    const isApiRoute =
+      url.pathname === '/v1beta/interactions' || url.pathname.startsWith('/ws/');
+    if (!isApiRoute && env.ASSETS) {
+      return env.ASSETS.fetch(request);
     }
 
     const apiKey = (env.GEMINI_API_KEY || '').trim();
