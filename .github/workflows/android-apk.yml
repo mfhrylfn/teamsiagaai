@@ -41,12 +41,12 @@ jobs:
       - name: Run tests
         run: flutter test
 
-      - name: Build release APK (arm64, BYOK)
-        run: flutter build apk --release --target-platform android-arm64
+      - name: Build release APK (arm64, Cloudflare proxy)
+        run: flutter build apk --release --target-platform android-arm64 --dart-define=GEMINI_API_BASE_URL=https://aku-bantu.pages.dev
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: aku-bantu-release-apk
+          name: aku-bantu-release-apk-cloudflare
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
